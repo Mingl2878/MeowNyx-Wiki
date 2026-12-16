@@ -9,5 +9,5 @@ import (
 var applicationVersion string
 
 func applicationTitle() string {
-	return "小黑猫 wiki 版本" + strings.TrimSpace(applicationVersion)
+	return "小黑猫wiki_" + strings.TrimSpace(applicationVersion)
 }

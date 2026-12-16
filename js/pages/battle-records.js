@@ -15,7 +15,7 @@
   const timeFilters = () => root.BattleTimeFilters || (typeof module === 'object' && module.exports && typeof require === 'function' ? require('../battle-time-filters.js') : null);
   const systemActions = () => root.BattleSystemActions || (typeof module === 'object' && module.exports && typeof require === 'function' ? require('../battle-system-actions.js') : null);
   const isNoAction = event => systemActions()?.isNoAction?.(event) === true;
-  const state = { filters: { ...EMPTY_FILTERS }, page: 1, pageSize: 25, tab: 'list', statsSide: 'me', performanceMode: 'totals', selectedLineupKey: '', selectedArchetypeId: '', selectedId: '', relayURL: 'http://127.0.0.1:18765' };
+  const state = { filters: { ...EMPTY_FILTERS }, page: 1, pageSize: 25, tab: 'list', statsSide: 'me', performanceMode: 'totals', selectedLineupKey: '', selectedArchetypeId: '', selectedId: '', relayURL: 'http://127.0.0.1:18765', relayOpen: false };
   let dispose = null;
   const statsCache = new Map(); // bounded, revision-qualified, memory-only
   const ruleFamilies = () => root.BattleRuleFamilies || (typeof module === 'object' && module.exports && typeof require === 'function' ? require('../battle-rule-families.js') : null);
@@ -265,14 +265,203 @@
     });
     return writing && client()?.track ? client().track(task) : task;
   }
+  function buildRelayWidget({ make, note, input, field, button, errorAt, controller, aborts, getActive, onImported }) {
+    let pollTimer = null, progressTimer = null, statusRead = null, statusFailed = false;
+    let importedCount = null, updatedCount = null, liveState = 'unknown', liveBusy = false;
+    const relay = make('details', 'br-card br-relay');
+    relay.open = state.relayOpen === true;
+    relay.addEventListener('toggle', () => { state.relayOpen = relay.open; });
+    relay.append(make('summary', '', '实时接入 · RKPP'));
+    const relayControls = make('div', 'br-relay-controls'), relayURL = input('url', 'relayURL', state.relayURL); relayURL.spellcheck = false;
+    relayURL.addEventListener('input', () => { state.relayURL = relayURL.value; });
+    const startBtn = button('启动', () => changeRuntime('start'), true), stopBtn = button('停止', () => changeRuntime('stop'));
+    startBtn.title = '启动RKPP并且连接'; stopBtn.title = '断开接入并停止本软件启动的RKPP';
+    const connectBtn = button('连接中继', () => changeRelay('start')); connectBtn.title = '仅连接已经运行的本地中继';
+    const statusBtn = button('刷新状态', () => loadStatus());
+    const relayStatus = make('div', 'br-relay-status'), runtimeStatus = make('div', 'br-runtime-status'); relayStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('role', 'status');
+    let runtimeState = 'unknown', runtimeOwned = false, runtimeConnected = false;
+    function makeRelayDisclaimer() {
+      const wrap = make('div', '');
+      const warnLine1 = note('//该功能通过读取网络通讯的方式实现，既不会读取/改动内存，也不会修改本地文件，理论上不会被封号，但官方从未公开允许用户读取网络通讯，请自行斟酌使用。');
+      warnLine1.style.setProperty('color', 'var(--danger, #ef4444)');
+      const warnLine2 = note('//预计S7会新增通过图像识别的方式来获取对局信息，但官方同样未公开允许用户通过图像识别获取对局信息。');
+      warnLine2.style.setProperty('color', 'var(--danger, #ef4444)');
+      wrap.append(warnLine1, warnLine2);
+      return wrap;
+    }
+    relayStatus.replaceChildren(makeRelayDisclaimer());
+    relayControls.append(field('本地中继 URL', relayURL), startBtn, stopBtn, connectBtn, statusBtn); relay.append(relayControls, runtimeStatus, relayStatus);
+    function syncRelayButtons() {
+      startBtn.disabled = liveBusy || runtimeConnected || ['starting', 'stopping'].includes(runtimeState);
+      connectBtn.disabled = liveBusy || ['running', 'connecting'].includes(liveState);
+      stopBtn.disabled = liveBusy || liveState === 'stopped' && !runtimeOwned && runtimeState !== 'running';
+      statusBtn.disabled = liveBusy; relayURL.disabled = liveBusy || ['running', 'connecting'].includes(liveState);
+    }
+    function showRuntimeStatus(status) {
+      runtimeState = status.state || 'unknown'; runtimeOwned = status.owned === true; runtimeConnected = status.connected === true;
+      if (runtimeState === 'error' || status.error) { statusFailed = true; runtimeConnected = false; stopProgress(); }
+      const labels = { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', error: '异常', unknown: '状态未知' };
+      runtimeStatus.replaceChildren(note(`RKPP：${labels[runtimeState] || '状态未知'} · ${runtimeConnected ? '接入已连接' : '接入尚未连接'}${runtimeOwned ? ' · 由本软件启动' : ''}`));
+      if (status.error) runtimeStatus.append(make('p', 'br-error', status.error));
+      syncRelayButtons();
+    }
+    function showStatus(status) {
+      liveState = status.state || 'unknown';
+      const imported = counter(status.imported), updated = counter(status.updated);
+      relayStatus.replaceChildren(makeRelayDisclaimer());
+      if (status.error) relayStatus.append(make('p', 'br-error', status.error));
+      if (liveState === 'error' || status.error) {
+        statusFailed = true; runtimeConnected = false; stopProgress();
+        if (runtimeState !== 'error') runtimeStatus.replaceChildren(note('RKPP：接入异常 · 连接尚未确认'));
+      }
+      syncRelayButtons();
+      const changed = importedCount !== null && imported !== null && imported > importedCount || updatedCount !== null && updated !== null && updated > updatedCount;
+      if (imported !== null) importedCount = imported;
+      if (updated !== null) updatedCount = updated;
+      if (changed && onImported) onImported();
+    }
+    function stopProgress() { runtimeProgress.deadline = null; clearTimeout(progressTimer); progressTimer = null; }
+    function statusFailure(host, error) {
+      statusFailed = true; runtimeConnected = false; runtimeState = 'error';
+      clearTimeout(pollTimer); clearTimeout(progressTimer); progressTimer = null;
+      if (host !== runtimeStatus) runtimeStatus.replaceChildren(note('RKPP：状态未知 · 连接尚未确认'));
+      errorAt(host, error, loadStatus); syncRelayButtons();
+    }
+    function progressTimeout() {
+      if (!getActive() || runtimeProgress.deadline === null) return;
+      aborts.get('status')?.abort(); aborts.get('runtime-receiver')?.abort();
+      statusFailure(runtimeStatus, Error('RKPP 状态确认超时（20秒）；请刷新状态查看当前结果，不会自动重试启动。'));
+    }
+    function beginProgress() {
+      runtimeProgress.deadline = Date.now() + 20000; statusFailed = false;
+      clearTimeout(progressTimer); progressTimer = setTimeout(progressTimeout, 20000);
+    }
+    function scheduleStatus() {
+      clearTimeout(pollTimer); pollTimer = null;
+      if (!getActive() || statusFailed) return;
+      const transitioning = ['starting', 'stopping'].includes(runtimeState) && !runtimeConnected;
+      if (transitioning) {
+        if (runtimeProgress.deadline === null) beginProgress();
+        const remaining = runtimeProgress.deadline - Date.now();
+        if (remaining <= 0) { progressTimeout(); return; }
+        if (progressTimer === null) progressTimer = setTimeout(progressTimeout, remaining);
+        pollTimer = setTimeout(loadStatus, Math.min(500, remaining));
+      } else {
+        stopProgress();
+        if (runtimeConnected || runtimeState === 'running' || ['connecting', 'running'].includes(liveState)) pollTimer = setTimeout(loadStatus, 2500);
+      }
+    }
+    async function loadStatus() {
+      if (!getActive()) return;
+      if (liveBusy || statusRead) { scheduleStatus(); return; }
+      clearTimeout(pollTimer); pollTimer = null; statusFailed = false;
+      const abort = controller('status');
+      const work = (async () => {
+        const results = await Promise.allSettled([
+          client()?.getRKPPStatus ? client().getRKPPStatus({ signal: abort.signal }) : Promise.resolve(null),
+          request('status', { method: 'GET', signal: abort.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+        ]);
+        if (!getActive() || abort.signal.aborted) return;
+        const [runtime, receiver] = results;
+        if (runtime.status === 'rejected' || receiver.status === 'rejected') {
+          if (runtime.status === 'rejected') statusFailure(runtimeStatus, runtime.reason);
+          if (receiver.status === 'rejected') { liveState = 'unknown'; statusFailure(relayStatus, receiver.reason); }
+          return;
+        }
+        if (runtime.value) showRuntimeStatus(runtime.value);
+        showStatus(receiver.value);
+        if (runtimeState === 'error' || receiver.value?.state === 'error' || runtime.value?.error || receiver.value?.error) {
+          statusFailed = true; runtimeConnected = false; stopProgress(); syncRelayButtons();
+        }
+      })();
+      statusRead = work;
+      try { await work; }
+      finally { if (statusRead === work) statusRead = null; if (getActive()) scheduleStatus(); }
+    }
+    async function changeRuntime(operation) {
+      if (!getActive() || liveBusy) return;
+      clearTimeout(pollTimer); aborts.get('status')?.abort(); liveBusy = true;
+      runtimeState = operation === 'start' ? 'starting' : 'stopping'; runtimeConnected = false; beginProgress(); syncRelayButtons();
+      runtimeStatus.replaceChildren(note(operation === 'start' ? '正在启动RKPP并连接…' : '正在断开接入并停止本软件启动的RKPP…'));
+      try {
+        const action = operation === 'start' ? client()?.startRKPP : client()?.stopRKPP;
+        if (!action) throw Error('RKPP 本机服务客户端尚未就绪，请重新载入页面');
+        const status = await action();
+        if (!getActive() || statusFailed) return; showRuntimeStatus(status);
+        const abort = controller('runtime-receiver');
+        const receiver = await request('status', { method: 'GET', signal: abort.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+        if (getActive() && !abort.signal.aborted && !statusFailed) showStatus(receiver);
+      } catch (error) { if (getActive() && !statusFailed) statusFailure(runtimeStatus, error); }
+      finally { liveBusy = false; if (getActive()) { syncRelayButtons(); scheduleStatus(); } }
+    }
+    async function changeRelay(operation) {
+      if (!getActive() || liveBusy) return;
+      if (operation === 'start' && !relayURL.reportValidity()) return;
+      clearTimeout(pollTimer); aborts.get('status')?.abort(); liveBusy = true; statusFailed = false; syncRelayButtons();
+      relayStatus.replaceChildren(note(operation === 'start' ? '正在连接已有中继…' : '正在停止接入…'));
+      try {
+        const status = await request('relay/' + operation, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(operation === 'start' ? { url: relayURL.value.trim() } : {}) });
+        if (getActive()) showStatus(status);
+      } catch (error) { if (getActive()) { liveState = 'unknown'; statusFailure(relayStatus, error); } }
+      finally { liveBusy = false; if (getActive()) { syncRelayButtons(); scheduleStatus(); } }
+    }
+    function stopTimers() {
+      clearTimeout(pollTimer); pollTimer = null;
+      clearTimeout(progressTimer); progressTimer = null;
+    }
+    return { relay, loadStatus, stopTimers };
+  }
+
+  function mountRelayCard(host, options = {}) {
+    if (!host) return () => {};
+    const doc = host.ownerDocument || root.document;
+    const aborts = new Map();
+    let active = true;
+    const make = (tag, cls, content) => {
+      const node = doc.createElement(tag);
+      if (cls) node.className = cls;
+      if (content != null) node.textContent = String(content);
+      return node;
+    };
+    const button = (label, fn, primary = false) => {
+      const node = make('button', `btn ${primary ? 'btn-primary' : 'btn-secondary'}`, label); node.type = 'button';
+      node.addEventListener('click', fn); return node;
+    };
+    const note = content => make('p', 'br-note', content);
+    const field = (label, control) => { const node = make('label', 'br-field'); node.append(make('span', 'br-label', label), control); return node; };
+    const input = (type, name, value = '') => { const node = make('input', 'br-input'); node.type = type; node.name = name; node.value = value; return node; };
+    function errorAt(targetHost, error, retry) {
+      targetHost.replaceChildren();
+      const detail = error.message || '请求失败，请重试';
+      const message = make('p', 'br-error', /(?:capacity|too many|concurrent|request limit|in.flight)/i.test(detail) ? '请求繁忙，请稍后重试' : detail); message.setAttribute('role', 'alert'); targetHost.append(message);
+      if (retry) targetHost.append(button('重试', retry));
+    }
+    function controller(key) {
+      aborts.get(key)?.abort(); const abort = new AbortController(); aborts.set(key, abort); return abort;
+    }
+    const widget = buildRelayWidget({
+      make, note, input, field, button, errorAt, controller, aborts,
+      getActive: () => active,
+      onImported: options.onImported || null
+    });
+    host.replaceChildren(widget.relay);
+    widget.loadStatus();
+    return () => {
+      active = false;
+      widget.stopTimers();
+      for (const abort of aborts.values()) abort.abort();
+      aborts.clear();
+    };
+  }
+
   function onLeave() { dispose?.(); }
 
   function render(container) {
     onLeave();
     const doc = container.ownerDocument, aborts = new Map(), cleanups = [];
-    let active = true, pollTimer = null, progressTimer = null, statusRead = null, statusFailed = false, rules = [], rulesReady = false, rulesBusy = false;
+    let active = true, rules = [], rulesReady = false, rulesBusy = false;
     let generation = 0, detailGeneration = 0, modal = null, petTip = null, tipSerial = 0;
-    let importedCount = null, updatedCount = null, liveState = 'unknown', liveBusy = false, importing = false;
+    let importing = false;
     let currentStats = null, statsGeneration = 0, statsQuery = null, statsPending = null;
     const make = (tag, cls, content) => {
       const node = doc.createElement(tag);
@@ -360,7 +549,7 @@
     }
 
     const heading = make('header', 'br-heading'), headingText = make('div');
-    headingText.append(make('p', 'br-eyebrow', 'BATTLE RECORDS'), title('对战记录', 'h2'), note('本地记录 · 可追溯样本 · 不自动采集'));
+    heading.hidden = true;
     const importFile = input('file', 'battleFile'); importFile.accept = '.json,.ndjson,.jsonl,application/json,application/x-ndjson'; importFile.hidden = true;
     const importBtn = button('导入对局记录', () => importFile.click(), true); importBtn.dataset.br = 'import';
     const exportBtn = button('导出对局记录', () => openExport()); exportBtn.dataset.br = 'export-source';
@@ -532,138 +721,13 @@
     }
     importFile.addEventListener('change', () => importSelected(importFile.files?.[0]));
 
-    const relay = make('details', 'br-card br-relay'); relay.append(make('summary', '', '实时接入 · RKPP'));
-    relay.append(note('「启动」由本机服务启动已配置的 RKPP 并自动连接；不安装驱动。手动连接已有中继时使用下面的 URL。停止会断开接入，只结束本软件启动的进程，不关闭外部已运行的 RKPP。'));
-    const relayControls = make('div', 'br-relay-controls'), relayURL = input('url', 'relayURL', state.relayURL); relayURL.spellcheck = false;
-    relayURL.addEventListener('input', () => { state.relayURL = relayURL.value; });
-    const startBtn = button('启动', () => changeRuntime('start'), true), stopBtn = button('停止', () => changeRuntime('stop'));
-    startBtn.title = '启动RKPP并且连接'; stopBtn.title = '断开接入并停止本软件启动的RKPP';
-    const connectBtn = button('连接中继', () => changeRelay('start')); connectBtn.title = '仅连接已经运行的本地中继';
-    const statusBtn = button('刷新状态', () => loadStatus());
-    const relayStatus = make('div', 'br-relay-status'), runtimeStatus = make('div', 'br-runtime-status'); relayStatus.setAttribute('role', 'status'); runtimeStatus.setAttribute('role', 'status');
-    let runtimeState = 'unknown', runtimeOwned = false, runtimeConnected = false;
-    relayControls.append(field('本地中继 URL（手动连接）', relayURL), startBtn, stopBtn, connectBtn, statusBtn); relay.append(relayControls, runtimeStatus, relayStatus);
-    function syncRelayButtons() {
-      startBtn.disabled = liveBusy || runtimeConnected || ['starting', 'stopping'].includes(runtimeState);
-      connectBtn.disabled = liveBusy || ['running', 'connecting'].includes(liveState);
-      stopBtn.disabled = liveBusy || liveState === 'stopped' && !runtimeOwned && runtimeState !== 'running'; // unknown/error must still permit an explicit stop
-      statusBtn.disabled = liveBusy; relayURL.disabled = liveBusy || ['running', 'connecting'].includes(liveState);
-    }
-    function showRuntimeStatus(status) {
-      runtimeState = status.state || 'unknown'; runtimeOwned = status.owned === true; runtimeConnected = status.connected === true;
-      if (runtimeState === 'error' || status.error) { statusFailed = true; runtimeConnected = false; stopProgress(); }
-      const labels = { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', error: '异常', unknown: '状态未知' };
-      runtimeStatus.replaceChildren(note(`RKPP：${labels[runtimeState] || '状态未知'} · ${runtimeConnected ? '接入已连接' : '接入尚未连接'}${runtimeOwned ? ' · 由本软件启动' : ''}`));
-      if (status.error) runtimeStatus.append(make('p', 'br-error', status.error));
-      syncRelayButtons();
-    }
-    function showStatus(status) {
-      liveState = status.state || 'unknown';
-      const labels = { stopped: '已停止', connecting: '连接中', running: '中继已连接（不代表游戏字段已验证）', error: '接入异常', unknown: '状态未知' };
-      // Relay's legacy imported counts all changed writes; updated is a subset,
-      // unlike scan's new-only imported. Display the subset without adding twice.
-      const imported = counter(status.imported), updated = counter(status.updated);
-      relayStatus.replaceChildren(note(`状态：${labels[liveState] || '未知'} · 已接收消息 ${text(counter(status.received))} · 忽略非对战 ${text(counter(status.ignored))} · 已写入 ${text(imported)}（其中更新 ${text(updated)}） · 待完成 ${text(counter(status.pending))} · 不支持 ${text(counter(status.unsupported))}`));
-      if (counter(status.received) > 0 && imported === 0 && !(updated > 0)) relayStatus.append(note('尚未报告成功导入或更新的战报；接收消息不等于导入成功。'));
-      if (status.url) relayStatus.append(note(`当前连接：${status.url}`));
-      if (status.error) relayStatus.append(make('p', 'br-error', status.error));
-      if (liveState === 'error' || status.error) {
-        statusFailed = true; runtimeConnected = false; stopProgress();
-        if (runtimeState !== 'error') runtimeStatus.replaceChildren(note('RKPP：接入异常 · 连接尚未确认'));
-      }
-      syncRelayButtons();
-      // First observation (including a newly available optional counter) is a
-      // baseline, not an import. Resets, ignored messages and replay are not writes.
-      const changed = importedCount !== null && imported !== null && imported > importedCount || updatedCount !== null && updated !== null && updated > updatedCount;
-      if (imported !== null) importedCount = imported;
-      if (updated !== null) updatedCount = updated;
-      if (changed) refreshImported();
-    }
-    function stopProgress() { runtimeProgress.deadline = null; clearTimeout(progressTimer); progressTimer = null; }
-    function statusFailure(host, error) {
-      statusFailed = true; runtimeConnected = false; runtimeState = 'error';
-      clearTimeout(pollTimer); clearTimeout(progressTimer); progressTimer = null;
-      if (host !== runtimeStatus) runtimeStatus.replaceChildren(note('RKPP：状态未知 · 连接尚未确认'));
-      errorAt(host, error, loadStatus); syncRelayButtons();
-    }
-    function progressTimeout() {
-      if (!active || runtimeProgress.deadline === null) return;
-      aborts.get('status')?.abort(); aborts.get('runtime-receiver')?.abort();
-      statusFailure(runtimeStatus, Error('RKPP 状态确认超时（20秒）；请刷新状态查看当前结果，不会自动重试启动。'));
-    }
-    function beginProgress() {
-      runtimeProgress.deadline = Date.now() + 20000; statusFailed = false;
-      clearTimeout(progressTimer); progressTimer = setTimeout(progressTimeout, 20000);
-    }
-    function scheduleStatus() {
-      clearTimeout(pollTimer); pollTimer = null;
-      if (!active || statusFailed) return;
-      const transitioning = ['starting', 'stopping'].includes(runtimeState) && !runtimeConnected;
-      if (transitioning) {
-        if (runtimeProgress.deadline === null) beginProgress(); // backend already starting on remount
-        const remaining = runtimeProgress.deadline - Date.now();
-        if (remaining <= 0) { progressTimeout(); return; }
-        if (progressTimer === null) progressTimer = setTimeout(progressTimeout, remaining);
-        pollTimer = setTimeout(loadStatus, Math.min(500, remaining));
-      } else {
-        stopProgress();
-        if (runtimeConnected || runtimeState === 'running' || ['connecting', 'running'].includes(liveState)) pollTimer = setTimeout(loadStatus, 2500);
-      }
-    }
-    async function loadStatus() {
-      if (!active) return;
-      if (liveBusy || statusRead) { scheduleStatus(); return; } // keep lifecycle, never duplicate an in-flight read
-      clearTimeout(pollTimer); pollTimer = null; statusFailed = false;
-      const abort = controller('status');
-      const work = (async () => {
-        const results = await Promise.allSettled([
-          client()?.getRKPPStatus ? client().getRKPPStatus({ signal: abort.signal }) : Promise.resolve(null),
-          request('status', { method: 'GET', signal: abort.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
-        ]);
-        if (!active || abort.signal.aborted) return;
-        const [runtime, receiver] = results;
-        if (runtime.status === 'rejected' || receiver.status === 'rejected') {
-          if (runtime.status === 'rejected') statusFailure(runtimeStatus, runtime.reason);
-          if (receiver.status === 'rejected') { liveState = 'unknown'; statusFailure(relayStatus, receiver.reason); }
-          return;
-        }
-        if (runtime.value) showRuntimeStatus(runtime.value);
-        showStatus(receiver.value);
-        if (runtimeState === 'error' || receiver.value?.state === 'error' || runtime.value?.error || receiver.value?.error) {
-          statusFailed = true; runtimeConnected = false; stopProgress(); syncRelayButtons();
-        }
-      })();
-      statusRead = work;
-      try { await work; }
-      finally { if (statusRead === work) statusRead = null; if (active) scheduleStatus(); }
-    }
-    async function changeRuntime(operation) {
-      if (!active || liveBusy) return;
-      clearTimeout(pollTimer); aborts.get('status')?.abort(); liveBusy = true;
-      runtimeState = operation === 'start' ? 'starting' : 'stopping'; runtimeConnected = false; beginProgress(); syncRelayButtons();
-      runtimeStatus.replaceChildren(note(operation === 'start' ? '正在启动RKPP并连接…' : '正在断开接入并停止本软件启动的RKPP…'));
-      try {
-        const action = operation === 'start' ? client()?.startRKPP : client()?.stopRKPP;
-        if (!action) throw Error('RKPP 本机服务客户端尚未就绪，请重新载入页面');
-        const status = await action();
-        if (!active || statusFailed) return; showRuntimeStatus(status);
-        const abort = controller('runtime-receiver');
-        const receiver = await request('status', { method: 'GET', signal: abort.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
-        if (active && !abort.signal.aborted && !statusFailed) showStatus(receiver);
-      } catch (error) { if (active && !statusFailed) statusFailure(runtimeStatus, error); }
-      finally { liveBusy = false; if (active) { syncRelayButtons(); scheduleStatus(); } }
-    }
-    async function changeRelay(operation) {
-      if (!active || liveBusy) return;
-      if (operation === 'start' && !relayURL.reportValidity()) return;
-      clearTimeout(pollTimer); aborts.get('status')?.abort(); liveBusy = true; statusFailed = false; syncRelayButtons();
-      relayStatus.replaceChildren(note(operation === 'start' ? '正在连接已有中继…' : '正在停止接入…'));
-      try {
-        const status = await request('relay/' + operation, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(operation === 'start' ? { url: relayURL.value.trim() } : {}) });
-        if (active) showStatus(status);
-      } catch (error) { if (active) { liveState = 'unknown'; statusFailure(relayStatus, error); } }
-      finally { liveBusy = false; if (active) { syncRelayButtons(); scheduleStatus(); } }
-    }
+    const relayWidget = buildRelayWidget({
+      make, note, input, field, button, errorAt, controller, aborts,
+      getActive: () => active,
+      onImported: refreshImported
+    });
+    const relay = relayWidget.relay;
+    const loadStatus = relayWidget.loadStatus;
 
     const helper = timeFilters();
     const filters = make('form', 'filter-panel br-filters'); filters.id = 'br-filter-panel'; filters.hidden = true; filters.setAttribute('aria-label', '对战记录共享筛选');
@@ -1880,11 +1944,11 @@
       } finally { rulesBusy = false; if (active) renderRules(); }
     }
 
-    page.append(heading, importStatus, scanStatus, dataChangeStatus, relay, navigation, queryStatus, ...Object.values(panels));
+    page.append(importStatus, scanStatus, dataChangeStatus, relay, navigation, queryStatus, ...Object.values(panels));
     container.replaceChildren(page); showTab(state.tab);
     const cleanup = () => {
       if (!active) return;
-      active = false; closeFilters(); closePetTip(); closeModal(false); generation++; detailGeneration++;statsGeneration++;statsPending=null; clearTimeout(pollTimer); clearTimeout(progressTimer);
+      active = false; closeFilters(); closePetTip(); closeModal(false); generation++; detailGeneration++;statsGeneration++;statsPending=null; relayWidget.stopTimers();
       for (const abort of aborts.values()) abort.abort(); aborts.clear();
       lastFile = null; currentStats = null; performanceBindings = [];
       for (const fn of cleanups) fn();
@@ -1896,5 +1960,5 @@
     const unregister = ui()?.registerCleanup?.(page, cleanup); if (unregister) cleanups.push(unregister);
     refresh(); loadRules(); loadStatus();
   }
-  return Object.freeze({ render, onLeave, filterQuery, groupedTurns, timelineTurns, lifecycleKind, executionIndex, eventName, eventNumbers, confirmedGrowth, evidenceText, ratio, speciesName, skillName, recordCounts, recordCountsText, identityEvidenceText, formChangeText, formEvidenceText });
+  return Object.freeze({ render, onLeave, mountRelayCard, filterQuery, groupedTurns, timelineTurns, lifecycleKind, executionIndex, eventName, eventNumbers, confirmedGrowth, evidenceText, ratio, speciesName, skillName, recordCounts, recordCountsText, identityEvidenceText, formChangeText, formEvidenceText });
 });

@@ -521,6 +521,28 @@ const RKData = (function () {
    */
   // Formula-dependent power remains unknown in encyclopaedia cards. Simulation
   // presets are explicit user shortcuts, not replacement canonical move data.
+  const BANNED_SKILLS_BY_PET_ID = Object.freeze({
+    // 阿布 / 超能阿布：火焰切割，花火
+    648: new Set(['火焰切割', '花火']),
+    623: new Set(['火焰切割', '花火']),
+    // 水蓝蓝 → 波波拉 → 水灵 ⇢ 圣水守护：润泽
+    15: new Set(['润泽']),
+    16: new Set(['润泽']),
+    17: new Set(['润泽']),
+    18: new Set(['润泽']),
+    // 烈钻鸟 → 长尾火鸟 → 火羽：幽灵爆发
+    528: new Set(['幽灵爆发']),
+    529: new Set(['幽灵爆发']),
+    530: new Set(['幽灵爆发'])
+  });
+
+  function isMonsterSkillBanned(petOrId, skillName) {
+    const id = typeof petOrId === 'object' ? petOrId?.id : Number(petOrId);
+    if (!id || !skillName) return false;
+    const set = BANNED_SKILLS_BY_PET_ID[id];
+    return !!(set && set.has(String(skillName).trim()));
+  }
+
   function isVariablePowerMove(moveOrName) {
     const move = typeof moveOrName === 'string' ? moves.find(m => getMoveName(m) === moveOrName) : moveOrName;
     return !!move && [10, 35, 70, 376].includes(move.id);
@@ -633,7 +655,7 @@ const RKData = (function () {
     getTypeZh, getTypeShortZh, getTypeEn, getTypeZhFull, getTypeObjZh,
     getTypeIcon, typeBadgeHtml,
     getWikiData, getExactWikiData, resolveSkillSource, getResolvedWikiData,
-    buildSkillCardHtml, isVariablePowerMove,
+    buildSkillCardHtml, isVariablePowerMove, isMonsterSkillBanned,
     getTraitInfo, traitIconHtml, buildTraitDetailHtml, traitDescriptionHtml,
     TYPE_ZH, TYPE_SHORT_ZH, ZH_TO_EN, ALL_TYPES, TYPE_ZH_FULL, PILL_ORDER,
     get isLoaded() { return loaded; }

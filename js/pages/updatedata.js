@@ -44,12 +44,18 @@ const UpdateDataPage = (function () {
     }
     /* 按钮行靠右 */
     .ud-btn-row { display: flex; gap: 12px; justify-content: flex-end; margin-top: 16px; }
-    /* 属性选择网格 — 缩小 */
+    /* 属性选择网格 — 3行×6个 */
     .ud-type-grid {
       display: grid;
+      grid-template-columns: repeat(6, minmax(0, 40px));
+      gap: 8px;
+      justify-content: center;
+    }
+    /* 新增/编辑技能属性网格 — 2行×9个 */
+    #ud-tab-content #ud-addmove-type-pills.ud-type-grid,
+    #ud-tab-content #ud-editmove-type-pills.ud-type-grid {
       grid-template-columns: repeat(9, minmax(0, 40px));
       gap: 6px;
-      justify-content: center;
     }
     .ud-type-icon {
       aspect-ratio: 1;
@@ -222,46 +228,96 @@ const UpdateDataPage = (function () {
       font-weight: 700;
       box-shadow: 0 2px 8px rgba(0,0,0,0.12);
     }
+    /* 编辑精灵：两行四卡片网格布局 */
+    #ud-tab-content .ud-editor-cards-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+      align-items: stretch;
+    }
+    #ud-tab-content .ud-editor-cards-row > .card {
+      display: flex;
+      flex-direction: column;
+      margin: 0;
+      min-width: 0;
+    }
+    #ud-tab-content .ud-editor-cards-row > .card > .card-body {
+      flex: 1;
+    }
+    /* 编辑精灵：图鉴详情同款种族值条输入框 */
+    #ud-tab-content .ud-stats-panel {
+      margin-bottom: 18px;
+    }
+    #ud-tab-content .ud-stat-bar-input {
+      width: 52px;
+      padding: 2px 6px;
+      text-align: right;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text-primary);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      outline: none;
+      transition: all 0.15s ease;
+      -moz-appearance: textfield;
+    }
+    #ud-tab-content .ud-stat-bar-input:hover,
+    #ud-tab-content .ud-stat-bar-input:focus {
+      background: var(--bg-card);
+      border-color: var(--accent);
+    }
+    #ud-tab-content .ud-stat-bar-input::-webkit-outer-spin-button,
+    #ud-tab-content .ud-stat-bar-input::-webkit-inner-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
   </style>`;
+
+  let manualExpanded = false;
 
   function render(container) {
     window.CatalogUpdater?.unmount();
+    if (currentTab !== 'home') manualExpanded = true;
     container.innerHTML = `<div class="calc-root" id="ud-page"><div class="scroll-container" style="padding:8px 24px 40px;">
       ${PAGE_STYLE}
-      <h3 style="font-size:1.3em;font-weight:700;margin-bottom:16px;text-align:center;">数据更新</h3>
       <div class="ud-tabs">
-        <a class="ud-tab" data-tab="home">更新与工具</a>
-        <a class="ud-tab" data-tab="editor">编辑精灵</a>
-        <a class="ud-tab" data-tab="addPet">新增精灵</a>
-        <a class="ud-tab" data-tab="addMove">新增技能</a>
-      </div>
-      <div class="ud-catalog-toolbar">
-        <button type="button" class="btn btn-secondary" id="ud-reload-catalog">重新载入资料</button>
-        <span id="ud-reload-result" role="status"></span>
+        <a class="ud-tab" data-tab="home">自动更新</a>
+        <a class="ud-tab" id="ud-manual-toggle" style="${manualExpanded ? 'display:none;' : ''}">手动更新</a>
+        <a class="ud-tab ud-manual-sub" data-tab="addPet" style="${manualExpanded ? '' : 'display:none;'}">新增精灵</a>
+        <a class="ud-tab ud-manual-sub" data-tab="editor" style="${manualExpanded ? '' : 'display:none;'}">编辑精灵</a>
+        <a class="ud-tab ud-manual-sub" data-tab="addMove" style="${manualExpanded ? '' : 'display:none;'}">新增技能</a>
+        <a class="ud-tab ud-manual-sub" data-tab="editMove" style="${manualExpanded ? '' : 'display:none;'}">编辑技能</a>
       </div>
       <div id="ud-tab-content"></div>
     </div></div>`;
-    document.getElementById('ud-reload-catalog').addEventListener('click', async () => {
-      const button = document.getElementById('ud-reload-catalog');
-      const result = document.getElementById('ud-reload-result');
-      if (!window.CatalogUpdater) { result.textContent = '更新组件未载入；请保留完整程序文件后重试。'; return; }
-      button.disabled = true;
-      result.textContent = '正在确认任务状态并等待保存…';
-      const ok = await window.CatalogUpdater.reload();
-      button.disabled = false;
-      if (!ok) result.textContent = '未重新载入（取消、任务进行中或保存未成功）。草稿仍在；请在“更新与工具”查看状态，确认保存后重试。';
-    });
     bindTabEvents();
     renderTab();
   }
 
   function bindTabEvents() {
-    document.querySelectorAll('.ud-tab').forEach(btn => {
+    const manualToggleBtn = document.getElementById('ud-manual-toggle');
+    if (manualToggleBtn) {
+      manualToggleBtn.addEventListener('click', () => {
+        manualExpanded = true;
+        if (currentTab === 'home') currentTab = 'addPet';
+        updateTabHighlight();
+        renderTab();
+      });
+    }
+    document.querySelectorAll('.ud-tab[data-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
         // 切换前保存搜索框文字
         const editorInput = document.querySelector('#ud-editor-search-slot .search-bar');
         if (editorInput) editorSearchText = editorInput.value;
-        currentTab = btn.dataset.tab;
+        const nextTab = btn.dataset.tab;
+        if (nextTab === 'home') {
+          manualExpanded = false;
+        } else {
+          manualExpanded = true;
+        }
+        currentTab = nextTab;
         updateTabHighlight();
         renderTab();
       });
@@ -270,7 +326,14 @@ const UpdateDataPage = (function () {
   }
 
   function updateTabHighlight() {
-    document.querySelectorAll('.ud-tab').forEach(btn => {
+    const manualToggleBtn = document.getElementById('ud-manual-toggle');
+    if (manualToggleBtn) {
+      manualToggleBtn.style.display = manualExpanded ? 'none' : '';
+    }
+    document.querySelectorAll('.ud-manual-sub').forEach(btn => {
+      btn.style.display = manualExpanded ? '' : 'none';
+    });
+    document.querySelectorAll('.ud-tab[data-tab]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tab === currentTab);
     });
   }
@@ -280,18 +343,70 @@ const UpdateDataPage = (function () {
     if (!el) return;
     window.CatalogUpdater?.unmount();
     if (typeof CommonUI !== 'undefined') CommonUI.destroyWithin?.(el);
-    if (currentTab === 'home')       { el.innerHTML = renderHome();       bindHome(); }
-    else if (currentTab === 'editor')  { el.innerHTML = renderEditor();     bindEditor(); if (currentEditorMonster) { editorSkillList = getMonsterSkillNames(currentEditorMonster).slice(); editorTypeSel = new Set(); if (currentEditorMonster.main_type) editorTypeSel.add(currentEditorMonster.main_type.name); if (currentEditorMonster.sub_type) editorTypeSel.add(currentEditorMonster.sub_type.name); renderEditorForm(currentEditorMonster); } }
-    else if (currentTab === 'addPet')  { el.innerHTML = renderAddPet();     bindAddPet(); }
-    else if (currentTab === 'addMove') { el.innerHTML = renderAddMove();    bindAddMove(); }
+    if (currentTab === 'home')          { el.innerHTML = renderHome();       bindHome(); }
+    else if (currentTab === 'editor')   { el.innerHTML = renderEditor();     bindEditor(); if (currentEditorMonster) { editorSkillList = getMonsterSkillNames(currentEditorMonster).slice(); editorTypeSel = new Set(); if (currentEditorMonster.main_type) editorTypeSel.add(currentEditorMonster.main_type.name); if (currentEditorMonster.sub_type) editorTypeSel.add(currentEditorMonster.sub_type.name); renderEditorForm(currentEditorMonster); } }
+    else if (currentTab === 'addPet')   { el.innerHTML = renderAddPet();     bindAddPet(); }
+    else if (currentTab === 'addMove')  { el.innerHTML = renderAddMove();    bindAddMove(); }
+    else if (currentTab === 'editMove') { el.innerHTML = renderEditMove();   bindEditMove(); if (currentEditMove) renderEditMoveForm(currentEditMove); }
   }
 
   // ─── 通用组件 ───
   const escapeText = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const UD_STAT_ICON_MAP = {
+    '生命': 'assets/icons/move/图标 图鉴 生命.png',
+    '物攻': 'assets/icons/move-sub/physical-attack.png',
+    '魔攻': 'assets/icons/move/图标 图鉴 魔攻.png',
+    '物防': 'assets/icons/move/图标 图鉴 物防.png',
+    '魔防': 'assets/icons/move/图标 图鉴 魔防.png',
+    '速度': 'assets/icons/move/图标 图鉴 速度.png'
+  };
+  function statBarRow(label, id, val) {
+    const num = Number(val) || 0;
+    const pct = Math.max(0, Math.min(100, (num / 200) * 100));
+    const icon = UD_STAT_ICON_MAP[label] || '';
+    return `<div class="detail-stat-bar">
+      <div class="detail-stat-left">
+        ${icon ? `<img src="${icon}" class="detail-stat-icon" alt="${label}">` : ''}
+        <span class="detail-stat-label">${label}</span>
+      </div>
+      <div class="detail-stat-track"><div class="detail-stat-fill" id="${id}-fill" style="width:${pct}%;"></div></div>
+      <input type="number" id="${id}" class="detail-stat-val ud-stat-bar-input" value="${escapeText(num)}" min="0" max="999">
+    </div>`;
+  }
+  function bindStatBarInputs(ids, totalElId, baseMonster) {
+    const updateBars = () => {
+      const vals = ids.map(id => +(document.getElementById(id)?.value) || 0);
+      ids.forEach((id, idx) => {
+        const fillEl = document.getElementById(id + '-fill');
+        if (fillEl) fillEl.style.width = Math.max(0, Math.min(100, (vals[idx] / 200) * 100)) + '%';
+      });
+      const totalEl = document.getElementById(totalElId);
+      if (totalEl) {
+        if (typeof RKData !== 'undefined' && typeof RKData.getEffectiveStats === 'function') {
+          const tempPet = {
+            ...(baseMonster || {}),
+            base_hp: vals[0],
+            base_phy_atk: vals[1],
+            base_mag_atk: vals[2],
+            base_phy_def: vals[3],
+            base_mag_def: vals[4],
+            base_spd: vals[5],
+          };
+          totalEl.textContent = String(RKData.getEffectiveStats(tempPet));
+        } else {
+          const minAtk = Math.min(vals[1], vals[2]);
+          totalEl.textContent = String(vals[0] + vals[1] + vals[2] + vals[3] + vals[4] + vals[5] - minAtk);
+        }
+      }
+    };
+    ids.forEach(id => {
+      document.getElementById(id)?.addEventListener('input', updateBars);
+    });
+  }
   function statField(label, id, val) {
-    return `<div class="input-group" style="flex:0 0 auto;min-width:auto;">
+    return `<div class="input-group" style="flex:1 1 0;min-width:0;">
       <label class="accent-label">${label}</label>
-      <input type="number" id="${id}" class="ud-stat-input" value="${escapeText(val || 0)}" min="0" max="999">
+      <input type="number" id="${id}" value="${escapeText(val || 0)}" min="0" max="999">
     </div>`;
   }
 
@@ -653,10 +768,95 @@ const UpdateDataPage = (function () {
   }
 
   // ─── Tab 1: 更新与工具 ───
+  let localSourcePathDraft = '';
+  let localAesKeyDraft = '';
+
   function renderHome() {
-    return '<div id="ud-official-catalog" class="card"><p>正在载入官方图鉴更新工具…</p></div>';
+    return `<div class="card ud-local-pak-panel" id="ud-local-pak-card">
+      <div class="ud-local-pak-header">
+        <h3>从本地游戏客户端 Pak / 解包表更新</h3>
+      </div>
+      <div class="ud-local-pak-row">
+        <input type="text" id="ud-local-source-path" value="${escapeText(localSourcePathDraft)}" placeholder="输入《洛克王国：世界》客户端 Paks 目录、已解包 Bin 目录或 JSON 配置表目录...">
+        <button type="button" class="btn btn-secondary" id="ud-local-detect-btn">自动探测客户端</button>
+        <button type="button" class="btn btn-primary" id="ud-local-check-btn">检查本地客户端更新</button>
+      </div>
+      <p class="ud-local-pak-hint" id="ud-local-pak-status">支持直接选择游戏安装目录下的 Win64\\NRC\\Content\\Paks，或包含 BinDataCompressed / PETBASE_CONF 的解包目录；检查后在下方候选列表中核对并确认应用。</p>
+    </div>
+    <div id="ud-official-catalog" class="card"><p>正在载入官方图鉴更新工具…</p></div>`;
   }
   function bindHome() {
+    const pathInput = document.getElementById('ud-local-source-path');
+    const aesInput = document.getElementById('ud-local-aes-key');
+    const detectBtn = document.getElementById('ud-local-detect-btn');
+    const checkLocalBtn = document.getElementById('ud-local-check-btn');
+    const applyLocalBtn = document.getElementById('ud-local-apply-btn');
+    const reloadLocalBtn = document.getElementById('ud-local-reload-btn');
+    const statusText = document.getElementById('ud-local-pak-status');
+    if (applyLocalBtn) {
+      applyLocalBtn.addEventListener('click', () => {
+        if (window.CatalogUpdater && typeof window.CatalogUpdater.apply === 'function') {
+          void window.CatalogUpdater.apply();
+        }
+      });
+    }
+    if (reloadLocalBtn) {
+      reloadLocalBtn.addEventListener('click', () => {
+        if (window.CatalogUpdater && typeof window.CatalogUpdater.reload === 'function') {
+          void window.CatalogUpdater.reload();
+        }
+      });
+    }
+    if (pathInput) {
+      pathInput.addEventListener('input', () => { localSourcePathDraft = pathInput.value; });
+    }
+    if (aesInput) {
+      aesInput.addEventListener('input', () => { localAesKeyDraft = aesInput.value; });
+    }
+    const fetchLocalInfo = async (fillInput) => {
+      try {
+        const res = await fetch('/api/catalog/update/local-info', { credentials: 'same-origin', cache: 'no-store' });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (info && info.detected_game_path && pathInput && (fillInput || !pathInput.value.trim())) {
+          pathInput.value = info.detected_game_path;
+          localSourcePathDraft = info.detected_game_path;
+          if (statusText) statusText.textContent = '已自动检测到本机客户端 Paks 目录：' + info.detected_game_path;
+        } else if (fillInput && statusText) {
+          statusText.textContent = info?.detected_game_path
+            ? '已填入本机客户端路径：' + info.detected_game_path
+            : '未在常见盘符检测到默认游戏目录，请手动粘贴游戏 Paks 目录或已解包 Bin 目录路径。';
+        }
+      } catch (_) {}
+    };
+    if (detectBtn) {
+      detectBtn.addEventListener('click', () => { void fetchLocalInfo(true); });
+    }
+    if (typeof env === 'undefined' && typeof window !== 'undefined' && typeof window.fetch === 'function') {
+      try { void fetchLocalInfo(false); } catch (_) {}
+    }
+    if (checkLocalBtn) {
+      checkLocalBtn.addEventListener('click', async () => {
+        if (!window.CatalogUpdater || typeof window.CatalogUpdater.checkLocal !== 'function') {
+          if (statusText) statusText.textContent = '更新组件未载入，请保留完整程序文件后重试。';
+          return;
+        }
+        const chosenPath = pathInput ? pathInput.value.trim() : '';
+        const chosenAes = aesInput ? aesInput.value.trim() : '';
+        checkLocalBtn.disabled = true;
+        if (statusText) statusText.textContent = '正在启动本地客户端配置表解包与差异检查，请稍候在下方查看候选预览…';
+        try {
+          const ok = await window.CatalogUpdater.checkLocal(chosenPath, chosenAes);
+          if (statusText) {
+            statusText.textContent = ok
+              ? '本地客户端检查请求已提交，请在下方核对差异候选项并点击“确认并应用”。'
+              : '本地检查未能完成，请查看下方错误说明或确认所选目录有效。';
+          }
+        } finally {
+          checkLocalBtn.disabled = false;
+        }
+      });
+    }
     const host = document.getElementById('ud-official-catalog');
     if (!host) return;
     if (window.CatalogUpdater) void window.CatalogUpdater.mount(host);
@@ -709,8 +909,10 @@ const UpdateDataPage = (function () {
   function levelSettingsHtml(settings) {
     return `<div class="skill-section ud-level-settings"><h4>等级调节</h4>
       <label class="ud-level-enable"><input type="checkbox" id="ud-level-enabled" ${settings.enabled ? 'checked' : ''}>手动开启（特性含“等级”时自动开启）</label>
-      <div class="input-row">${[['默认等级','default',99],['最低等级','min',99],['最高等级','max',99],['步进','step',98]].map(([label,key,max]) => `<div class="input-group"><label for="ud-level-${key}">${label}</label><input type="number" id="ud-level-${key}" min="1" max="${max}" step="1" value="${settings[key]}"></div>`).join('')}</div>
-      <small>以默认等级为步进基准，保留范围两端。</small></div>`;
+      <div id="ud-level-options-wrap" style="${settings.enabled ? 'margin-top:10px;' : 'display:none;margin-top:10px;'}">
+        <div class="input-row">${[['默认等级','default',99],['最低等级','min',99],['最高等级','max',99],['步进','step',98]].map(([label,key,max]) => `<div class="input-group"><label for="ud-level-${key}">${label}</label><input type="number" id="ud-level-${key}" min="1" max="${max}" step="1" value="${settings[key]}"></div>`).join('')}</div>
+        <small>以默认等级为步进基准，保留范围两端。</small>
+      </div></div>`;
   }
   function readEditorLevelSettings() {
     const result = { enabled: document.getElementById('ud-level-enabled').checked };
@@ -739,54 +941,87 @@ const UpdateDataPage = (function () {
       ? m.evolution_members.map(id => { const pet = RKData.getMonsters().find(item => item.id === id); return pet ? RKData.getMonsterDisplayName(pet) : `ID ${id}`; }).join('、') || '无'
       : '未提供';
 
-    el.innerHTML = `<div class="card">
-      <div class="card-header"><h3>编辑 — ${escapeText(RKData.getMonsterDisplayName(m))}</h3></div>
-      <div class="card-body" style="padding:20px;">
-        <div id="ud-save-result" style="margin-bottom:16px;"></div>
-        <div class="skill-section">
-          <h4>种族值</h4>
-          <div class="input-row" style="justify-content:center;">
-            ${statField('生命','ud-base_hp',m.base_hp)}
-            ${statField('物攻','ud-base_phy_atk',m.base_phy_atk)}
-            ${statField('魔攻','ud-base_mag_atk',m.base_mag_atk)}
-            ${statField('物防','ud-base_phy_def',m.base_phy_def)}
-            ${statField('魔防','ud-base_mag_def',m.base_mag_def)}
-            ${statField('速度','ud-base_spd',m.base_spd)}
-          </div>
+    const initialEff = typeof RKData !== 'undefined' && typeof RKData.getEffectiveStats === 'function'
+      ? RKData.getEffectiveStats(m)
+      : (m.base_hp + m.base_phy_atk + m.base_mag_atk + m.base_phy_def + m.base_mag_def + m.base_spd - Math.min(m.base_phy_atk, m.base_mag_atk));
+
+    el.innerHTML = `<div class="ud-editor-cards-row">
+      <!-- 卡片 1：精灵ID、种族值、属性 -->
+      <div class="card">
+        <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <h3>${escapeText(RKData.getMonsterDisplayName(m))}</h3>
+          <span style="font-size:13px;font-weight:700;color:var(--text-secondary);">ID: ${escapeText(m.id)}${m.dex_number ? ` · #${escapeText(m.dex_number)}` : ''}</span>
         </div>
-        <div class="skill-section">
-          <h4>属性（最多2个）</h4>
-          <div id="ud-editor-type-pills"></div>
-        </div>
-        <div class="skill-section">
-          <h4>进化阶段</h4>
-          <div id="ud-evo-pills"></div>
-        </div>
-        ${formCategoryHtml('ud-editor', editorFormCategory, editorMainFormName)}
-        <div class="skill-section"><h4>进化关联成员</h4><p>${escapeText(memberText)}</p></div>
-        ${evolutionRelHtml('ud-editor', editorEvolvesFromID)}
-        ${m.is_leader_form || editorLeaderOfID != null ? evolutionRelHtml('ud-editor-leader', editorLeaderOfID, '首领化来源') : ''}
-        <div class="skill-section">
-          <h4>特性</h4>
-          <div class="input-row">
-            ${textField('特性名称','ud-trait-name',traitName,'特性名称')}
-          </div>
-          <div class="input-row" style="margin-top:8px;">
-            ${textareaField('特性描述','ud-trait-desc',traitDesc,'特性描述')}
-          </div>
-        </div>
-        ${levelSettingsHtml(initialLevels)}
-        <div class="skill-section">
-          <h4>技能列表</h4>
-          <div class="input-row" style="margin-bottom:12px;">
-            <div class="input-group" style="flex:1;">
-              <label class="accent-label">搜索添加技能</label>
-              <div id="ud-editor-skill-slot" style="position:relative;"></div>
+        <div class="card-body" style="padding:20px;">
+          <div class="detail-stats-panel ud-stats-panel">
+            <div class="detail-stats-header">
+              <div class="detail-stats-title-wrap">
+                <img src="assets/icons/move/图标 图鉴 有效种族值.png" class="detail-stats-title-icon" alt="有效种族值">
+                <span class="detail-stats-title">有效种族值</span>
+              </div>
+              <span class="detail-stats-total" id="ud-editor-eff-total">${initialEff}</span>
+            </div>
+            <div class="detail-stats-body">
+              ${statBarRow('生命','ud-base_hp',m.base_hp)}
+              ${statBarRow('物攻','ud-base_phy_atk',m.base_phy_atk)}
+              ${statBarRow('魔攻','ud-base_mag_atk',m.base_mag_atk)}
+              ${statBarRow('物防','ud-base_phy_def',m.base_phy_def)}
+              ${statBarRow('魔防','ud-base_mag_def',m.base_mag_def)}
+              ${statBarRow('速度','ud-base_spd',m.base_spd)}
             </div>
           </div>
-          ${skillsLoaded ? '' : '<p style="color:var(--danger);">技能数据未成功关联；保存其他资料不会覆盖技能。请先修复数据后再编辑技能。</p>'}
-          <div id="ud-editor-skill-list" class="ud-skill-list">${skillListHtml(editorSkillList)}</div>
+          <div class="skill-section" style="margin-bottom:0;">
+            <h4>属性（最多2个）</h4>
+            <div id="ud-editor-type-pills"></div>
+          </div>
         </div>
+      </div>
+
+      <!-- 卡片 2：进化阶段、地区形态、进化关联成员、普通进化前置 -->
+      <div class="card">
+        <div class="card-header"><h3>进化与形态</h3></div>
+        <div class="card-body" style="padding:20px;">
+          <div class="skill-section">
+            <h4>进化阶段</h4>
+            <div id="ud-evo-pills"></div>
+          </div>
+          ${formCategoryHtml('ud-editor', editorFormCategory, editorMainFormName)}
+          <div class="skill-section"><h4>进化关联成员</h4><p>${escapeText(memberText)}</p></div>
+          ${evolutionRelHtml('ud-editor', editorEvolvesFromID)}
+          ${m.is_leader_form || editorLeaderOfID != null ? evolutionRelHtml('ud-editor-leader', editorLeaderOfID, '首领化来源') : ''}
+        </div>
+      </div>
+
+      <!-- 卡片 3：特性、等级调节 -->
+      <div class="card">
+        <div class="card-header"><h3>特性与等级</h3></div>
+        <div class="card-body" style="padding:20px;">
+          <div class="skill-section">
+            <h4>特性</h4>
+            <div class="input-row">
+              ${textField('特性名称','ud-trait-name',traitName,'特性名称')}
+            </div>
+            <div class="input-row" style="margin-top:8px;">
+              ${textareaField('特性描述','ud-trait-desc',traitDesc,'特性描述')}
+            </div>
+          </div>
+          ${levelSettingsHtml(initialLevels)}
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二行 卡片 4：技能列表 -->
+    <div class="card">
+      <div class="card-header"><h3>技能列表</h3></div>
+      <div class="card-body" style="padding:20px;">
+        <div id="ud-save-result" style="margin-bottom:12px;"></div>
+        <div class="input-row" style="margin-bottom:12px;">
+          <div class="input-group" style="flex:1;">
+            <div id="ud-editor-skill-slot" style="position:relative;"></div>
+          </div>
+        </div>
+        ${skillsLoaded ? '' : '<p style="color:var(--danger);">技能数据未成功关联；保存其他资料不会覆盖技能。请先修复数据后再编辑技能。</p>'}
+        <div id="ud-editor-skill-list" class="ud-skill-list">${skillListHtml(editorSkillList)}</div>
         <div class="ud-btn-row">
           <button type="button" class="btn btn-primary ud-btn-lg" id="ud-save-btn">保存修改</button>
           <button type="button" class="btn btn-secondary ud-btn-lg" id="ud-reset-btn">重置</button>
@@ -794,6 +1029,20 @@ const UpdateDataPage = (function () {
       </div>
     </div>`;
 
+    // 实时联动种族值进度条与有效种族值
+    bindStatBarInputs(
+      ['ud-base_hp', 'ud-base_phy_atk', 'ud-base_mag_atk', 'ud-base_phy_def', 'ud-base_mag_def', 'ud-base_spd'],
+      'ud-editor-eff-total',
+      m
+    );
+    // 等级调节勾选时才展开选项
+    const lvEnableCheckbox = document.getElementById('ud-level-enabled');
+    const lvOptionsWrap = document.getElementById('ud-level-options-wrap');
+    if (lvEnableCheckbox && lvOptionsWrap) {
+      lvEnableCheckbox.addEventListener('change', () => {
+        lvOptionsWrap.style.display = lvEnableCheckbox.checked ? '' : 'none';
+      });
+    }
     // 属性 pill
     renderTypePills('ud-editor-type-pills', editorTypeSel, 2);
     // 进化阶段 pill
@@ -882,56 +1131,88 @@ const UpdateDataPage = (function () {
   // ─── Tab 3: 新增精灵 ───
   function renderAddPet() {
     return `<div style="width:100%;">
-      <div class="card">
-        <div class="card-header"><h3>新增精灵</h3></div>
-        <div class="card-body" style="padding:20px;">
-          <div id="ud-addpet-result" style="margin-bottom:16px;"></div>
-          <div class="skill-section">
-            <h4>基本信息</h4>
-            <div class="input-row">
-              ${textField('名称','ud-addpet-name','','精灵名称')}
-            </div>
-          </div>
-          <div class="skill-section">
-            <h4>种族值</h4>
-            <div class="input-row" style="justify-content:center;">
-              ${statField('生命','ud-addpet-hp',100)}
-              ${statField('物攻','ud-addpet-phy',100)}
-              ${statField('魔攻','ud-addpet-mag',100)}
-              ${statField('物防','ud-addpet-def',100)}
-              ${statField('魔防','ud-addpet-mdef',100)}
-              ${statField('速度','ud-addpet-spd',100)}
-            </div>
-          </div>
-          <div class="skill-section">
-            <h4>属性（最多2个）</h4>
-            <div id="ud-addpet-type-pills"></div>
-          </div>
-          <div class="skill-section">
-            <h4>进化阶段</h4>
-            <div id="ud-addpet-evo-pills"></div>
-          </div>
-          ${formCategoryHtml('ud-addpet', addPetFormCategory, addPetMainFormName)}
-          ${evolutionRelHtml('ud-addpet', addPetEvolvesFromID, '普通进化前置／首领化来源（按阶段保存）')}
-          <div class="skill-section">
-            <h4>特性</h4>
-            <div class="input-row">
-              ${textField('特性名称','ud-addpet-trait-name','','特性名称')}
-            </div>
-            <div class="input-row" style="margin-top:8px;">
-              ${textareaField('特性描述','ud-addpet-trait-desc','','特性描述')}
-            </div>
-          </div>
-          <div class="skill-section">
-            <h4>技能列表</h4>
-            <div class="input-row" style="margin-bottom:12px;">
-              <div class="input-group" style="flex:1;">
-                <label class="accent-label">搜索添加技能</label>
-                <div id="ud-addpet-skill-slot" style="position:relative;"></div>
+      <div class="ud-editor-cards-row">
+        <!-- 卡片 1：基本信息、种族值、属性 -->
+        <div class="card">
+          <div class="card-header"><h3>基本信息与属性</h3></div>
+          <div class="card-body" style="padding:20px;">
+            <div class="skill-section">
+              <div class="input-row">
+                ${textField('名称','ud-addpet-name','','精灵名称')}
               </div>
             </div>
-            <div id="ud-addpet-skill-list" class="ud-skill-list">${skillListHtml(addPetSkillList)}</div>
+            <div class="detail-stats-panel ud-stats-panel">
+              <div class="detail-stats-header">
+                <div class="detail-stats-title-wrap">
+                  <img src="assets/icons/move/图标 图鉴 有效种族值.png" class="detail-stats-title-icon" alt="有效种族值">
+                  <span class="detail-stats-title">有效种族值</span>
+                </div>
+                <span class="detail-stats-total" id="ud-addpet-eff-total">500</span>
+              </div>
+              <div class="detail-stats-body">
+                ${statBarRow('生命','ud-addpet-hp',100)}
+                ${statBarRow('物攻','ud-addpet-phy',100)}
+                ${statBarRow('魔攻','ud-addpet-mag',100)}
+                ${statBarRow('物防','ud-addpet-def',100)}
+                ${statBarRow('魔防','ud-addpet-mdef',100)}
+                ${statBarRow('速度','ud-addpet-spd',100)}
+              </div>
+            </div>
+            <div class="skill-section" style="margin-bottom:0;">
+              <h4>属性（最多2个）</h4>
+              <div id="ud-addpet-type-pills"></div>
+            </div>
           </div>
+        </div>
+
+        <!-- 卡片 2：进化与形态 -->
+        <div class="card">
+          <div class="card-header"><h3>进化与形态</h3></div>
+          <div class="card-body" style="padding:20px;">
+            <div class="skill-section">
+              <h4>进化阶段</h4>
+              <div id="ud-addpet-evo-pills"></div>
+            </div>
+            ${formCategoryHtml('ud-addpet', addPetFormCategory, addPetMainFormName)}
+            ${evolutionRelHtml('ud-addpet', addPetEvolvesFromID, '普通进化前置／首领化来源（按阶段保存）')}
+          </div>
+        </div>
+
+        <!-- 卡片 3：特性与等级 -->
+        <div class="card">
+          <div class="card-header"><h3>特性与等级</h3></div>
+          <div class="card-body" style="padding:20px;">
+            <div class="skill-section">
+              <h4>特性</h4>
+              <div class="input-row">
+                ${textField('特性名称','ud-addpet-trait-name','','特性名称')}
+              </div>
+              <div class="input-row" style="margin-top:8px;">
+                ${textareaField('特性描述','ud-addpet-trait-desc','','特性描述')}
+              </div>
+            </div>
+            <div class="skill-section ud-level-settings"><h4>等级调节</h4>
+              <label class="ud-level-enable"><input type="checkbox" id="ud-addpet-level-enabled">手动开启（特性含“等级”时自动开启）</label>
+              <div id="ud-addpet-level-options-wrap" style="display:none;margin-top:10px;">
+                <div class="input-row">${[['默认等级','default',60,99],['最低等级','min',1,99],['最高等级','max',99,99],['步进','step',1,98]].map(([label,key,val,max]) => `<div class="input-group"><label for="ud-addpet-level-${key}">${label}</label><input type="number" id="ud-addpet-level-${key}" min="1" max="${max}" step="1" value="${val}"></div>`).join('')}</div>
+                <small>以默认等级为步进基准，保留范围两端。</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 第二行 卡片 4：技能列表 -->
+      <div class="card">
+        <div class="card-header"><h3>技能列表</h3></div>
+        <div class="card-body" style="padding:20px;">
+          <div id="ud-addpet-result" style="margin-bottom:12px;"></div>
+          <div class="input-row" style="margin-bottom:12px;">
+            <div class="input-group" style="flex:1;">
+              <div id="ud-addpet-skill-slot" style="position:relative;"></div>
+            </div>
+          </div>
+          <div id="ud-addpet-skill-list" class="ud-skill-list">${skillListHtml(addPetSkillList)}</div>
           <div class="ud-btn-row">
             <button type="button" class="btn btn-primary ud-btn-lg" id="ud-addpet-save">添加精灵</button>
           </div>
@@ -942,6 +1223,18 @@ const UpdateDataPage = (function () {
 
   function bindAddPet() {
     addPetTypeSel = new Set();
+    bindStatBarInputs(
+      ['ud-addpet-hp', 'ud-addpet-phy', 'ud-addpet-mag', 'ud-addpet-def', 'ud-addpet-mdef', 'ud-addpet-spd'],
+      'ud-addpet-eff-total',
+      null
+    );
+    const addLvEnable = document.getElementById('ud-addpet-level-enabled');
+    const addLvWrap = document.getElementById('ud-addpet-level-options-wrap');
+    if (addLvEnable && addLvWrap) {
+      addLvEnable.addEventListener('change', () => {
+        addLvWrap.style.display = addLvEnable.checked ? '' : 'none';
+      });
+    }
     renderTypePills('ud-addpet-type-pills', addPetTypeSel, 2);
     renderEvoPills('ud-addpet-evo-pills', ['基础形态','高级形态','首领形态'], '基础形态');
     // 地区形态
@@ -1000,14 +1293,20 @@ const UpdateDataPage = (function () {
   let addMoveCatValue = '物攻';
   function renderAddMove() {
     const cats = ['物攻','魔攻','状态','防御'];
-    return `<div style="width:100%;">
+    return `<div style="max-width:640px;margin:0 auto;width:100%;">
       <div class="card">
         <div class="card-header"><h3>新增技能</h3></div>
         <div class="card-body" style="padding:20px;">
           <div id="ud-addmove-result" style="margin-bottom:16px;"></div>
           <div class="skill-section">
-            <div class="input-row">
-              ${textField('技能名称','ud-addmove-name','','技能名称')}
+            <div class="input-row" style="flex-wrap:nowrap;">
+              <div class="input-group" style="flex:1.6 1 0;min-width:0;">
+                <label class="accent-label">技能名称</label>
+                <input type="text" id="ud-addmove-name" value="" placeholder="技能名称">
+              </div>
+              ${statField('威力','ud-addmove-power',0)}
+              ${statField('能耗','ud-addmove-energy',0)}
+              ${statField('连击数','ud-addmove-combo',1)}
             </div>
           </div>
           <div class="skill-section">
@@ -1018,14 +1317,6 @@ const UpdateDataPage = (function () {
             <h4>技能类型</h4>
             <div class="ud-evo-pills" id="ud-addmove-cat-pills">
               ${cats.map(c => `<span class="ud-evo-pill ${c === addMoveCatValue ? 'active' : ''}" data-cat="${c}">${c}</span>`).join('')}
-            </div>
-          </div>
-          <div class="skill-section">
-            <h4>数值</h4>
-            <div class="input-row" style="justify-content:center;">
-              ${statField('威力','ud-addmove-power',0)}
-              ${statField('能耗','ud-addmove-energy',0)}
-              ${statField('连击数','ud-addmove-combo',1)}
             </div>
           </div>
           <div class="skill-section">
@@ -1089,5 +1380,169 @@ const UpdateDataPage = (function () {
   }
 
   function onLeave() { window.CatalogUpdater?.unmount(); }
+
+  // ─── Tab 5: 编辑技能 ───
+  let currentEditMove = null;
+  let editMoveSearchText = '';
+  let editMoveTypeSel = new Set();
+  let editMoveCatValue = '物攻';
+
+  function renderEditMove() {
+    return `<div style="max-width:640px;margin:0 auto;width:100%;">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header"><h3>选择要编辑的技能</h3></div>
+        <div class="card-body" style="padding:20px;display:flex;justify-content:center;">
+          <div id="ud-editmove-search-slot" style="width:100%;max-width:420px;"></div>
+        </div>
+      </div>
+      <div id="ud-editmove-form"></div>
+    </div>`;
+  }
+
+  function bindEditMove() {
+    const slot = document.getElementById('ud-editmove-search-slot');
+    if (!slot) return;
+    const sb = CommonUI.createSearchBox({
+      placeholder: '搜索技能名称...',
+      limit: 12,
+      showIcon: true,
+      search: (kw) => {
+        const cleanKw = String(kw || '').trim().toLowerCase();
+        const allMoves = RKData.getMoves();
+        return allMoves.filter(mv => {
+          const nm = RKData.getMoveName(mv);
+          return !cleanKw || nm.toLowerCase().includes(cleanKw) || String(mv.id) === cleanKw;
+        }).slice(0, 12).map(mv => {
+          const nm = RKData.getMoveName(mv);
+          return { id: mv.id, name: nm, icon: `assets/monster/skill/${nm}.png`, rawMove: mv };
+        });
+      },
+      onSelect: (item) => {
+        const mv = item.rawMove || RKData.getMoves().find(m => m.id === item.id || RKData.getMoveName(m) === item.name);
+        if (!mv) return;
+        currentEditMove = mv;
+        editMoveSearchText = RKData.getMoveName(mv);
+        renderEditMoveForm(mv);
+      }
+    });
+    if (sb && sb.wrapper) {
+      slot.appendChild(sb.wrapper);
+      if (editMoveSearchText) sb.setValue(editMoveSearchText);
+    }
+  }
+
+  function renderEditMoveForm(mv) {
+    const host = document.getElementById('ud-editmove-form');
+    if (!host || !mv) return;
+    const cats = ['物攻','魔攻','状态','防御'];
+    const name = RKData.getMoveName(mv);
+    const desc = RKData.getMoveDesc(mv);
+    const power = mv.power != null ? mv.power : 0;
+    const energy = mv.energy_cost != null ? mv.energy_cost : 0;
+    const combo = mv.base_combo != null && mv.base_combo > 0 ? mv.base_combo : 1;
+    editMoveCatValue = CATEGORY_MAP[mv.move_category] || '状态';
+    editMoveTypeSel = new Set();
+    const tName = mv.move_type?.name || RKData.getTypeEn(mv.move_type?.localized?.zh || '') || '';
+    if (tName) editMoveTypeSel.add(tName);
+
+    host.innerHTML = `<div class="card">
+      <div class="card-header"><h3>编辑技能 — ${escapeText(name)} (ID: ${mv.id})</h3></div>
+      <div class="card-body" style="padding:20px;">
+        <div id="ud-editmove-result" style="margin-bottom:16px;"></div>
+        <div class="skill-section">
+          <div class="input-row" style="flex-wrap:nowrap;">
+            <div class="input-group" style="flex:1.6 1 0;min-width:0;">
+              <label class="accent-label">技能名称</label>
+              <input type="text" id="ud-editmove-name" value="${escapeText(name)}" placeholder="技能名称">
+            </div>
+            ${statField('威力','ud-editmove-power',power)}
+            ${statField('能耗','ud-editmove-energy',energy)}
+            ${statField('连击数','ud-editmove-combo',combo)}
+          </div>
+        </div>
+        <div class="skill-section">
+          <h4>属性（选择1个）</h4>
+          <div id="ud-editmove-type-pills"></div>
+        </div>
+        <div class="skill-section">
+          <h4>技能类型</h4>
+          <div class="ud-evo-pills" id="ud-editmove-cat-pills">
+            ${cats.map(c => `<span class="ud-evo-pill ${c === editMoveCatValue ? 'active' : ''}" data-cat="${c}">${c}</span>`).join('')}
+          </div>
+        </div>
+        <div class="skill-section">
+          <div class="input-row">
+            ${textareaField('技能描述','ud-editmove-desc',desc,'技能描述')}
+          </div>
+        </div>
+        <div class="ud-btn-row">
+          <button type="button" class="btn btn-secondary ud-btn-lg" id="ud-editmove-reset">重置</button>
+          <button type="button" class="btn btn-primary ud-btn-lg" id="ud-editmove-save">保存修改</button>
+        </div>
+      </div>
+    </div>`;
+
+    renderTypePills('ud-editmove-type-pills', editMoveTypeSel, 1);
+    const catPills = document.getElementById('ud-editmove-cat-pills');
+    if (catPills) {
+      catPills.onclick = e => {
+        const pill = e.target.closest('.ud-evo-pill');
+        if (!pill) return;
+        editMoveCatValue = pill.dataset.cat;
+        catPills.innerHTML = cats.map(c =>
+          `<span class="ud-evo-pill ${c === editMoveCatValue ? 'active' : ''}" data-cat="${c}">${c}</span>`
+        ).join('');
+      };
+    }
+
+    document.getElementById('ud-editmove-reset')?.addEventListener('click', () => {
+      renderEditMoveForm(mv);
+    });
+
+    document.getElementById('ud-editmove-save')?.addEventListener('click', async () => {
+      const r = document.getElementById('ud-editmove-result');
+      const typeArr = [...editMoveTypeSel];
+      const payload = {
+        ...(typeof RKData !== 'undefined' && RKData.getCatalogRevision ? { base_revision: RKData.getCatalogRevision?.() || null } : {}),
+        id: mv.id,
+        name: document.getElementById('ud-editmove-name').value.trim(),
+        type: typeArr[0] || '',
+        category: editMoveCatValue,
+        power: +document.getElementById('ud-editmove-power').value || 0,
+        energy: +document.getElementById('ud-editmove-energy').value || 0,
+        combo: +document.getElementById('ud-editmove-combo').value || 1,
+        description: document.getElementById('ud-editmove-desc').value.trim()
+      };
+      if (!payload.name) {
+        r.innerHTML = '<span style="color:var(--danger);">请填写技能名称</span>';
+        return;
+      }
+      r.innerHTML = '<span style="color:var(--text-secondary);">正在保存...</span>';
+      try {
+        const res = await fetch('/api/edit/move', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.ok && res.ok !== false) {
+          r.innerHTML = '<span style="color:var(--accent);font-weight:600;">✓ 保存成功！</span>';
+          // 同步刷新内存中的技能数据
+          if (mv.localized?.zh) {
+            mv.localized.zh.name = payload.name;
+            mv.localized.zh.description = payload.description;
+          }
+          mv.energy_cost = payload.energy;
+          mv.power = (payload.category === '状态' || payload.category === '防御') && payload.power <= 0 ? null : payload.power;
+          mv.base_combo = payload.combo <= 1 ? null : payload.combo;
+        } else {
+          r.textContent = `保存失败: ${data.error || '服务返回异常'}。`;
+        }
+      } catch (err) {
+        r.textContent = `请求失败: ${err.message}`;
+      }
+    });
+  }
+
   return { render, onLeave };
 })();

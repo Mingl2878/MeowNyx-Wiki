@@ -892,7 +892,7 @@ const CommonUI = (function () {
       overlay.className = 'cui-popup-overlay';
       overlay.innerHTML = `
         <div class="cui-popup-card">
-          ${title ? `<div style="padding:16px 28px 0;font-size:15px;font-weight:700;color:var(--text-primary);">${title}</div>` : ''}
+          ${title ? `<div style="padding:18px 28px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">${title}</div>` : ''}
           <div class="cui-popup-body">${message}</div>
           <div class="cui-popup-actions">
             <button class="cui-popup-btn cui-popup-btn-primary" id="cui-popup-ok">确定</button>
@@ -916,7 +916,7 @@ const CommonUI = (function () {
     overlay.className = 'cui-popup-overlay';
     overlay.innerHTML = `
       <div class="cui-popup-card">
-        ${title ? `<div style="padding:16px 28px 0;font-size:15px;font-weight:700;color:var(--text-primary);">${title}</div>` : ''}
+        ${title ? `<div style="padding:18px 28px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">${title}</div>` : ''}
         <div class="cui-popup-body">${message}</div>
         <div class="cui-popup-actions">
           <button class="cui-popup-btn cui-popup-btn-secondary" id="cui-popup-cancel">取消</button>
@@ -1189,15 +1189,21 @@ const CommonUI = (function () {
             const power = movePowerMap[s.name];
             const moveId = moveIdMap[s.name];
             const extraClass = [];
+            const isBanned = options.monsterId != null && typeof RKData !== 'undefined' && typeof RKData.isMonsterSkillBanned === 'function' && RKData.isMonsterSkillBanned(options.monsterId, s.name);
             if (options.equippedSkills && options.equippedSkills.includes(s.name)) extraClass.push('skill-equipped');
-            if (options.disabledSkills && options.disabledSkills(s)) extraClass.push('skill-disabled');
+            if (isBanned || (options.disabledSkills && options.disabledSkills(s))) extraClass.push('skill-disabled');
+            if (isBanned) extraClass.push('skill-banned');
             const extraAttrs = [
               `data-skill-name="${s.name}"`,
               `data-skill-source="${s.source || ''}"`,
               `data-skill-elem="${s.element || ''}"`,
               `data-skill-type="${s.type || ''}"`
             ];
-            if (moveId != null && options.showMoveLink) extraAttrs.push(`data-move-id="${moveId}" style="cursor:pointer;"`);
+            if (isBanned) {
+              extraAttrs.push('data-skill-banned="true"', 'title="该技能已被禁用"', 'style="pointer-events:auto;cursor:not-allowed;"');
+            } else if (moveId != null && options.showMoveLink) {
+              extraAttrs.push(`data-move-id="${moveId}" style="cursor:pointer;"`);
+            }
             return RKData.buildSkillCardHtml({
               name: s.name, desc: s.desc, type: s.type, element: s.element,
               energy: energy, power: power, moveId: moveId,

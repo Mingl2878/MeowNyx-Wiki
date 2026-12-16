@@ -719,10 +719,34 @@ const TeamPage = (function () {
     const listEl = document.getElementById('team-candidate-list');
     if (!listEl) return;
 
-    let list = RKData.getMonsters();
+    let allMonsters = RKData.getMonsters();
+    const hasNextEvolution = new Set();
+    const monsterById = new Map();
+    allMonsters.forEach(m => {
+      monsterById.set(m.id, m);
+      if (!m.hidden && !m.is_leader_form && m.evolves_from_id) {
+        hasNextEvolution.add(m.evolves_from_id);
+      }
+    });
 
-    // 排除首领形态和隐藏精灵
-    list = list.filter(m => !m.is_leader_form && !m.hidden && m.evolution_stage !== '基础形态');
+    // 自动屏蔽非高阶最终形态（排除首领形态、隐藏精灵、非高级形态、有后续进化形态或同链中有更高阶进化形态的精灵）
+    let list = allMonsters.filter(m => {
+      if (m.is_leader_form || m.hidden) return false;
+      if (m.evolution_stage !== '高级形态') return false;
+      if (hasNextEvolution.has(m.id)) return false;
+      if (Array.isArray(m.evolution_members) && m.evolution_members.length > 1) {
+        const myTotal = (m.base_hp || 0) + (m.base_phy_atk || 0) + (m.base_mag_atk || 0) + (m.base_phy_def || 0) + (m.base_mag_def || 0) + (m.base_spd || 0);
+        const hasHigherStageInChain = m.evolution_members.some(mid => {
+          if (mid === m.id) return false;
+          const other = monsterById.get(mid);
+          if (!other || other.hidden || other.is_leader_form) return false;
+          const otherTotal = (other.base_hp || 0) + (other.base_phy_atk || 0) + (other.base_mag_atk || 0) + (other.base_phy_def || 0) + (other.base_mag_def || 0) + (other.base_spd || 0);
+          return otherTotal > myTotal + 30;
+        });
+        if (hasHigherStageInChain) return false;
+      }
+      return true;
+    });
 
     // 搜索筛选
     if (searchKeyword) {
@@ -1366,7 +1390,8 @@ const TeamPage = (function () {
 
     const skillsHtml = CommonUI.SkillPicker.renderSkillList(skills, allMoves, {
       equippedSkills: equippedSkills,
-      disabledSkills: isBloodlineSkillDisabled
+      disabledSkills: isBloodlineSkillDisabled,
+      monsterId: m.id
     });
 
     const filterBarHtml = CommonUI.SkillPicker.renderFilterBar(skills);
@@ -1460,7 +1485,7 @@ const TeamPage = (function () {
       modal.querySelectorAll('.detail-skill-item').forEach(it => {
         it.classList.toggle('skill-equipped', equipped.includes(it.dataset.skillName));
         const isEquipped = equipped.includes(it.dataset.skillName);
-        let disabled = false;
+        let disabled = it.dataset.skillBanned === 'true';
         if (it.dataset.skillSource === '血脉' && isBloodlineSkillDisabled({ source: '血脉', element: it.dataset.skillElem })) {
           disabled = true;
         }
@@ -1546,7 +1571,7 @@ const TeamPage = (function () {
         modal.querySelectorAll('.detail-skill-item').forEach(it => {
           it.classList.toggle('skill-equipped', equipped.includes(it.dataset.skillName));
           const isEquipped = equipped.includes(it.dataset.skillName);
-          let disabled = false;
+          let disabled = it.dataset.skillBanned === 'true';
           // 血脉属性不匹配的血脉技能始终灰
           if (it.dataset.skillSource === '血脉' && isBloodlineSkillDisabled({ source: '血脉', element: it.dataset.skillElem })) {
             disabled = true;
@@ -1689,6 +1714,16 @@ const TeamPage = (function () {
 
     // 重置/恢复按钮：配队重置（仅重置配队，保留筛选）
     document.getElementById('team-reset-btn').addEventListener('click', onResetClick);
+
+    // 阵容卡片横栏右侧：导入阵容码 / 导出阵容码 / 导出为图片
+    const cardPreviewEl = document.getElementById('team-card-preview');
+    if (cardPreviewEl) {
+      cardPreviewEl.addEventListener('click', e => {
+        if (e.target.closest('#tc-import-code-btn')) openImportTeamCodeModal();
+        else if (e.target.closest('#tc-export-code-btn')) openExportTeamCodeModal();
+        else if (e.target.closest('#tc-export-img-btn')) exportTeamAsImage();
+      });
+    }
 
     // 精灵头像拖拽（6格内交换/填充空白）
     bindTeamSlotDrag();
@@ -1964,18 +1999,29 @@ const TeamPage = (function () {
       `;
     }
 
-    // 队伍魔法
+    // 队伍魔法 + 右侧导入/导出阵容码与导出图片按钮
     const magicItem = MAGIC_ITEMS.find(m => m.name === teamMagic);
-    const magicHtml = magicItem
-      ? `<div class="tc-magic"><img src="${magicItem.icon}" alt="${magicItem.name}" loading="lazy"><span>${magicItem.name}</span></div>`
+    const magicCornerHtml = magicItem
+      ? `<div class="tc-export-magic-corner" style="display:none;position:absolute;top:0;left:0;z-index:20;align-items:center;justify-content:center;width:58px;height:58px;background:#f8f4e8;border:1.5px solid #9dc4e8;border-radius:10px;box-shadow:0 2px 6px rgba(0,0,0,0.08);"><img src="${magicItem.icon}" alt="${magicItem.name}" style="width:36px;height:36px;object-fit:contain;"></div>`
       : '';
+    const magicLeftHtml = magicItem
+      ? `<div style="display:inline-flex;align-items:center;gap:6px;"><img src="${magicItem.icon}" alt="${magicItem.name}" loading="lazy"><span>${magicItem.name}</span></div>`
+      : `<div style="display:inline-flex;align-items:center;gap:6px;opacity:0.75;"><span>未选择队伍魔法</span></div>`;
+    const magicHtml = `<div class="tc-magic" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      ${magicLeftHtml}
+      <div class="tc-magic-actions" style="display:inline-flex;align-items:center;gap:8px;margin-left:auto;">
+        <button type="button" class="btn btn-secondary btn-sm" id="tc-import-code-btn">导入阵容码</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="tc-export-code-btn">导出阵容码</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tc-export-img-btn">导出为图片</button>
+      </div>
+    </div>`;
 
     const defense = calcTeamTypeSummary();
     const offense = calcTeamAttackSummary(
       [...new Set(team.filter(Boolean))].map(id => ({ id, monster: getTeamDisplayMonster(id) })).filter(p => p.monster),
       petSkills, RKData.getMoves(), RKData.PILL_ORDER, RKData.getTypeEff, RKData.isAttackMove
     );
-    return `<div class="tc-grid">${cards}</div>${magicHtml}` +
+    return `<div class="tc-grid" id="tc-cards-grid" style="position:relative;">${magicCornerHtml}${cards}</div>${magicHtml}` +
       renderTeamWeakness(defense) + renderTeamResistance(defense) + renderTeamDefenseSummary(defense) +
       renderTeamAttackSummary(offense);
   }
@@ -2143,6 +2189,417 @@ const TeamPage = (function () {
   function refreshTeamCard() {
     const el = document.getElementById('team-card-preview');
     if (el) el.innerHTML = renderTeamCard();
+  }
+
+  // ─── 游戏内完整阵容码 导入 / 导出 / 导出为图片 ───
+  const CODE_STATS = ['hp', 'attack', 'magic_attack', 'defense', 'magic_defense', 'speed'];
+  const CODE_IV_SUFFIX = ['P', 'Q', 'R', 'S', 'T', 'U'];
+  const CODE_CORR_LETTERS = ['B', 'C', 'D', 'E', 'F', 'G'];
+  const CODE_NATURE_TABLE = [
+    ['a', 'hp', 'attack'], ['c', 'hp', 'magic_attack'], ['b', 'hp', 'defense'], ['d', 'hp', 'magic_defense'], ['e', 'hp', 'speed'],
+    ['F', 'attack', 'hp'], ['C', 'attack', 'magic_attack'], ['B', 'attack', 'defense'], ['D', 'attack', 'magic_defense'], ['E', 'attack', 'speed'],
+    ['K', 'defense', 'hp'], ['G', 'defense', 'attack'], ['H', 'defense', 'magic_attack'], ['I', 'defense', 'magic_defense'], ['J', 'defense', 'speed'],
+    ['Z', 'speed', 'hp'], ['V', 'speed', 'attack'], ['X', 'speed', 'magic_attack'], ['W', 'speed', 'defense'], ['Y', 'speed', 'magic_defense'],
+    ['P', 'magic_attack', 'hp'], ['L', 'magic_attack', 'attack'], ['M', 'magic_attack', 'defense'], ['N', 'magic_attack', 'magic_defense'], ['O', 'magic_attack', 'speed'],
+    ['U', 'magic_defense', 'hp'], ['Q', 'magic_defense', 'attack'], ['S', 'magic_defense', 'magic_attack'], ['R', 'magic_defense', 'defense'], ['T', 'magic_defense', 'speed']
+  ];
+
+  function decodeCodePersonality(natureLetter, corrPair) {
+    let plus = null, minus = null;
+    const row = CODE_NATURE_TABLE.find(item => item[0] === natureLetter);
+    if (row) {
+      plus = row[1];
+      minus = row[2];
+    }
+    const origPlus = plus, origMinus = minus;
+    if (Array.isArray(corrPair) && corrPair.length > 0) {
+      const i0 = CODE_CORR_LETTERS.indexOf(corrPair[0]);
+      if (i0 >= 0) plus = CODE_STATS[i0];
+      if (corrPair.length > 1) {
+        const i1 = CODE_CORR_LETTERS.indexOf(corrPair[1]);
+        if (i1 >= 0) minus = CODE_STATS[i1];
+      }
+      if (plus && minus && plus === minus) {
+        plus = origPlus;
+        minus = origMinus;
+      }
+    }
+    return { plus, minus };
+  }
+
+  function findMonsterCandidatesForCode(rawName) {
+    const clean = String(rawName || '').trim().replace(/^\d+/, '').trim();
+    const base = clean.split(/[（(【[]/)[0].trim();
+    const all = RKData.getMonsters().filter(m => !m.hidden);
+    let cands = all.filter(m => {
+      const disp = RKData.getMonsterDisplayName(m);
+      const nm = RKData.getMonsterName(m);
+      return disp === clean || nm === clean || (base && nm === base);
+    });
+    if (!cands.length && base) {
+      cands = all.filter(m => {
+        const nm = RKData.getMonsterName(m);
+        return nm.includes(base) || base.includes(nm);
+      });
+    }
+    return cands;
+  }
+
+  function resolveBloodlineCode(bloodStr) {
+    const s = String(bloodStr || '').trim();
+    if (!s || s === '无' || s.includes('默认')) return '';
+    if (s.includes('首领') || s.includes('进化')) return 'Leader';
+    const cleanZh = s.replace(/系?血脉$/g, '').replace(/系$/g, '').trim();
+    const en = RKData.getTypeEn(cleanZh);
+    return en && en !== cleanZh ? en : '';
+  }
+
+  function parseAndApplyTeamCode(rawText, importAsNewGroup) {
+    const lines = String(rawText || '').split(/\r?\n/);
+    const entryRe = /^([^：:]+)[：:]([^、{}]*)、?\s*\{([^}]*)\}/;
+    let codeLine = '';
+    const entries = [];
+
+    for (const raw of lines) {
+      const line = raw.trim().replace(/^#+/, '').trim();
+      if (!line) continue;
+      if (line.includes('~~~')) {
+        if (line.length > codeLine.length) codeLine = line;
+        continue;
+      }
+      const m = entryRe.exec(line);
+      if (m) {
+        const skills = m[3].split(/[、,，]/).map(s => s.trim()).filter(Boolean).slice(0, 4);
+        entries.push({ name: m[1].trim(), blood: m[2].trim(), skills });
+      }
+    }
+
+    if (!entries.length) {
+      return { ok: false, error: '没有找到精灵说明行（格式如：# 音速犬：首领血脉、{灼伤、热身}）' };
+    }
+
+    const records = codeLine ? codeLine.split('~~~').slice(1) : [];
+    if (codeLine && records.length !== entries.length) {
+      return { ok: false, error: `阵容码与精灵说明数量不一致：码内 ${records.length} 只，说明行 ${entries.length} 只` };
+    }
+
+    const corrMatch = codeLine ? /F((?:[A-G]~)+)$/.exec(codeLine) : null;
+    const corrections = corrMatch ? corrMatch[1].split('~').filter(Boolean) : [];
+
+    const newTeam = [null, null, null, null, null, null];
+    const newNatures = importAsNewGroup ? {} : { ...petNatures };
+    const newIVs = importAsNewGroup ? {} : { ...petIVs };
+    const newBlood = importAsNewGroup ? {} : { ...detailBloodline };
+    const newSkills = importAsNewGroup ? {} : { ...petSkills };
+    const newLeader = importAsNewGroup ? {} : { ...leaderFormId };
+    const report = [];
+
+    entries.slice(0, 6).forEach((entry, idx) => {
+      const cands = findMonsterCandidatesForCode(entry.name);
+      if (!cands.length) {
+        report.push(`${entry.name}：图鉴中未找到匹配精灵，已跳过`);
+        return;
+      }
+      const hasAllSkills = (m) => {
+        const wd = RKData.getResolvedWikiData(m);
+        const owned = new Set((wd?.skills || []).map(s => s.name));
+        return entry.skills.every(sk => owned.has(sk));
+      };
+      const matched = cands.filter(hasAllSkills);
+      let chosen = matched[0] || cands[0];
+      let chosenLeaderForm = null;
+
+      // If matched monster is a leader form, map back to its base monster for team slot
+      if (chosen.is_leader_form || chosen.evolution_stage === '首领形态') {
+        const base = RKData.getLeaderBase(chosen);
+        if (base && !base.hidden) {
+          chosenLeaderForm = chosen.id;
+          chosen = base;
+        }
+      }
+
+      const pid = chosen.id;
+      newTeam[idx] = pid;
+      newSkills[pid] = entry.skills.slice(0, 4);
+
+      const blCode = resolveBloodlineCode(entry.blood);
+      if (blCode === 'Leader' || chosenLeaderForm) {
+        newBlood[pid] = 'Leader';
+        if (!chosenLeaderForm) {
+          const lf = RKData.getMonsters().find(m => !m.hidden && m.leader_of_id === pid);
+          if (lf) chosenLeaderForm = lf.id;
+        }
+        if (chosenLeaderForm) newLeader[pid] = chosenLeaderForm;
+        if (!teamMagic) teamMagic = '进化之力';
+      } else {
+        newBlood[pid] = blCode;
+        delete newLeader[pid];
+      }
+
+      const rec = records[idx];
+      if (rec) {
+        const parts = rec.split('~');
+        const natureLetter = parts[1] || '';
+        const corrPair = corrections.slice(idx * 2, idx * 2 + 2);
+        const { plus, minus } = decodeCodePersonality(natureLetter, corrPair);
+        const natObj = { hp: 0, defense: 0, attack: 0, magic_defense: 0, magic_attack: 0, speed: 0 };
+        if (plus) natObj[plus] = 1;
+        if (minus) natObj[minus] = 2;
+        newNatures[pid] = natObj;
+
+        const ivObj = { hp: false, defense: false, attack: false, magic_defense: false, magic_attack: false, speed: false };
+        const ivStr = parts[2] || '';
+        for (let k = 0; k + 1 < ivStr.length; k += 2) {
+          const flag = ivStr[k];
+          const suffix = ivStr[k + 1];
+          if (flag !== 'B' && flag !== '0') break;
+          const sIdx = CODE_IV_SUFFIX.indexOf(suffix);
+          if (sIdx < 0) break;
+          ivObj[CODE_STATS[sIdx]] = (flag === 'B');
+        }
+        newIVs[pid] = ivObj;
+      }
+
+      report.push(`✓ ${entry.name} → ${RKData.getMonsterDisplayName(chosen)}（技能 ${entry.skills.length} 个）`);
+    });
+
+    if (newTeam.every(id => !id)) {
+      return { ok: false, error: '没有可导入的精灵，请检查阵容码内容' };
+    }
+
+    if (importAsNewGroup) {
+      saveConfig();
+      const newId = 'g' + Date.now();
+      const newGroup = {
+        id: newId,
+        name: '阵容码导入',
+        team: newTeam,
+        teamMagic: teamMagic || '愿力强化',
+        selectedDetailId: newTeam.find(Boolean) || 221,
+        petNatures: newNatures,
+        petIVs: newIVs,
+        detailBloodline: newBlood,
+        petSkills: newSkills,
+        leaderFormId: newLeader
+      };
+      groups.push(newGroup);
+      activeGroupId = newId;
+      applyGroupData(newGroup);
+    } else {
+      team = newTeam;
+      selectedDetailId = newTeam.find(Boolean) || selectedDetailId;
+      petNatures = newNatures;
+      petIVs = newIVs;
+      detailBloodline = newBlood;
+      petSkills = newSkills;
+      leaderFormId = newLeader;
+    }
+
+    saveConfig();
+    const container = document.getElementById('page-container');
+    if (container) render(container);
+    return { ok: true, report };
+  }
+
+  function buildTeamCodeFromCurrentTeam() {
+    const validIds = team.filter(Boolean);
+    if (!validIds.length) return null;
+    const descLines = [];
+    const recSegments = [];
+    const corrParts = [];
+
+    validIds.forEach(pid => {
+      const m = RKData.getMonsterById(pid);
+      if (!m) return;
+      const name = RKData.getMonsterName(m) || RKData.getMonsterDisplayName(m);
+      const bl = detailBloodline[pid] || '';
+      let blText = '默认血脉';
+      if (bl === 'Leader') blText = '首领血脉';
+      else if (bl) blText = `${RKData.getTypeShortZh(bl) || RKData.getTypeZh(bl) || bl}系血脉`;
+
+      const skills = (petSkills[pid] || []).filter(Boolean);
+      descLines.push(`# ${name}：${blText}、{${skills.join('、')}}`);
+
+      const nat = petNatures[pid] || {};
+      let plus = null, minus = null;
+      CODE_STATS.forEach(s => {
+        if (nat[s] === 1) plus = s;
+        if (nat[s] === 2) minus = s;
+      });
+      const row = CODE_NATURE_TABLE.find(item => item[1] === plus && item[2] === minus);
+      const natureLetter = row ? row[0] : 'a';
+      const pIdx = plus ? CODE_STATS.indexOf(plus) : 0;
+      const mIdx = minus ? CODE_STATS.indexOf(minus) : 1;
+      corrParts.push(CODE_CORR_LETTERS[pIdx >= 0 ? pIdx : 0], CODE_CORR_LETTERS[mIdx >= 0 ? mIdx : 1]);
+
+      const iv = petIVs[pid] || {};
+      const ivCode = CODE_STATS.map((s, idx) => (iv[s] ? 'B' : '0') + CODE_IV_SUFFIX[idx]).join('');
+      recSegments.push(`1~${natureLetter}~${ivCode}~0`);
+    });
+
+    const codeLine = `0~~~${recSegments.join('~~~')}F${corrParts.join('~')}~`;
+    return `${descLines.join('\n')}\n${codeLine}`;
+  }
+
+  function openImportTeamCodeModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'cui-popup-overlay';
+    overlay.innerHTML = `
+      <div class="cui-popup-card" style="width:min(560px, 92vw);max-width:560px;">
+        <div style="padding:18px 24px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">导入阵容码</div>
+        <div class="cui-popup-body" style="padding:16px 24px;text-align:left;">
+          <textarea id="tc-import-code-input" rows="7" style="width:100%;box-sizing:border-box;padding:10px 12px;border:2px solid var(--border);border-radius:var(--radius-md,8px);background:var(--bg-secondary);color:var(--text-primary);font-size:13px;line-height:1.6;resize:vertical;" placeholder="请粘贴游戏内复制的完整阵容码内容（包含 # 精灵名：血脉、{技能1、技能2...} 说明行和含 ~~~ 的阵容码行）"></textarea>
+          <div id="tc-import-code-msg" style="margin-top:8px;font-size:12px;color:var(--danger);white-space:pre-wrap;"></div>
+        </div>
+        <div class="cui-popup-actions" style="padding:0 24px 18px;justify-content:center;gap:10px;">
+          <button type="button" class="cui-popup-btn cui-popup-btn-secondary" id="tc-import-cancel">取消</button>
+          <button type="button" class="cui-popup-btn cui-popup-btn-secondary" id="tc-import-new">导入为新组</button>
+          <button type="button" class="cui-popup-btn cui-popup-btn-primary" id="tc-import-overwrite">导入到当前组</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    const runImport = (asNew) => {
+      const text = overlay.querySelector('#tc-import-code-input')?.value || '';
+      const msgEl = overlay.querySelector('#tc-import-code-msg');
+      if (!text.trim()) {
+        if (msgEl) msgEl.textContent = '请先粘贴阵容码内容';
+        return;
+      }
+      const res = parseAndApplyTeamCode(text, asNew);
+      if (!res.ok) {
+        if (msgEl) msgEl.textContent = res.error;
+        return;
+      }
+      close();
+      CommonUI.showAlert(res.report.join('\n'), '小黑猫提醒您');
+    };
+    overlay.querySelector('#tc-import-cancel')?.addEventListener('click', close);
+    overlay.querySelector('#tc-import-new')?.addEventListener('click', () => runImport(true));
+    overlay.querySelector('#tc-import-overwrite')?.addEventListener('click', () => runImport(false));
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    overlay.addEventListener('contextmenu', e => { e.preventDefault(); close(); });
+    overlay.querySelector('#tc-import-code-input')?.focus();
+  }
+
+  function openExportTeamCodeModal() {
+    const codeText = buildTeamCodeFromCurrentTeam();
+    if (!codeText) {
+      CommonUI.showAlert('当前队伍为空，请先选择精灵后再导出阵容码。', '小黑猫提醒您');
+      return;
+    }
+    try { void navigator.clipboard?.writeText?.(codeText); } catch (_) {}
+    const overlay = document.createElement('div');
+    overlay.className = 'cui-popup-overlay';
+    overlay.innerHTML = `
+      <div class="cui-popup-card" style="width:min(560px, 92vw);max-width:560px;">
+        <div style="padding:18px 24px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">导出阵容码</div>
+        <div class="cui-popup-body" style="padding:16px 24px;text-align:left;">
+          <div style="margin-bottom:8px;font-size:12px;color:var(--accent);font-weight:600;">✓ 已生成完整阵容码并复制到剪贴板：</div>
+          <textarea id="tc-export-code-output" rows="7" readonly style="width:100%;box-sizing:border-box;padding:10px 12px;border:2px solid var(--border);border-radius:var(--radius-md,8px);background:var(--bg-secondary);color:var(--text-primary);font-size:13px;line-height:1.6;resize:vertical;"></textarea>
+        </div>
+        <div class="cui-popup-actions" style="padding:0 24px 18px;justify-content:center;gap:10px;">
+          <button type="button" class="cui-popup-btn cui-popup-btn-secondary" id="tc-export-close">关闭</button>
+          <button type="button" class="cui-popup-btn cui-popup-btn-primary" id="tc-export-copy">复制阵容码</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const outEl = overlay.querySelector('#tc-export-code-output');
+    if (outEl) outEl.value = codeText;
+    const close = () => overlay.remove();
+    overlay.querySelector('#tc-export-close')?.addEventListener('click', close);
+    overlay.querySelector('#tc-export-copy')?.addEventListener('click', () => {
+      try { void navigator.clipboard?.writeText?.(codeText); } catch (_) {}
+      close();
+      CommonUI.showAlert('阵容码已复制到剪贴板！', '小黑猫提醒您');
+    });
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    overlay.addEventListener('contextmenu', e => { e.preventDefault(); close(); });
+  }
+
+  async function exportTeamAsImage() {
+    if (!team.some(Boolean)) {
+      CommonUI.showAlert('当前队伍为空，请先选择精灵后再导出图片。', '小黑猫提醒您');
+      return;
+    }
+    const target = document.getElementById('tc-cards-grid') || document.getElementById('team-card-preview');
+    if (!target || typeof window.html2canvas !== 'function') {
+      CommonUI.showAlert('截图组件未载入，请刷新页面后重试。', '小黑猫提醒您');
+      return;
+    }
+    try {
+      const canvas = await window.html2canvas(target, {
+        backgroundColor: getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || '#ffffff',
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        onclone: (_doc, clonedEl) => {
+          const cBadge = clonedEl.querySelector('.tc-export-magic-corner');
+          if (cBadge) cBadge.style.display = 'inline-flex';
+        }
+      });
+      const dataUrl = canvas.toDataURL('image/png');
+      const g = groups.find(item => item.id === activeGroupId);
+      const groupTitle = (g?.name || '我的阵容').replace(/[\\/:*?"<>|]/g, '_');
+      const fileName = `小黑猫Wiki_${groupTitle}_${new Date().toISOString().slice(0, 10)}.png`;
+
+      try {
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+        if (blob && navigator.clipboard && typeof window.ClipboardItem === 'function') {
+          await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+        }
+      } catch (_) {}
+
+      const saveViaFileExplorer = async () => {
+        const saveBtn = overlay.querySelector('#tc-img-download');
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+          const res = await fetch('/api/save-image', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file_name: fileName, data_url: dataUrl })
+          });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            if (!data.cancelled) {
+              close();
+              CommonUI.showAlert('图片已保存至：\n' + data.saved_path, '小黑猫提醒您');
+            }
+            return;
+          }
+          throw new Error(data?.error || '保存失败');
+        } catch (err) {
+          CommonUI.showAlert('保存图片失败：' + (err?.message || String(err)), '小黑猫提醒您');
+        } finally {
+          if (saveBtn) saveBtn.disabled = false;
+        }
+      };
+
+      const overlay = document.createElement('div');
+      overlay.className = 'cui-popup-overlay';
+      overlay.innerHTML = `
+        <div class="cui-popup-card" style="width:min(820px, 94vw);max-width:820px;">
+          <div style="padding:18px 24px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">导出阵容图片</div>
+          <div class="cui-popup-body" style="padding:16px 24px;text-align:center;">
+            <img src="${dataUrl}" alt="阵容图片" style="max-width:100%;max-height:60vh;border-radius:10px;border:1px solid var(--border);box-shadow:var(--shadow-sm);">
+          </div>
+          <div class="cui-popup-actions" style="padding:0 24px 18px;justify-content:center;gap:10px;">
+            <button type="button" class="cui-popup-btn cui-popup-btn-secondary" id="tc-img-close">关闭</button>
+            <button type="button" class="cui-popup-btn cui-popup-btn-primary" id="tc-img-download">保存 PNG 图片</button>
+          </div>
+        </div>`;
+      document.body.appendChild(overlay);
+      const close = () => overlay.remove();
+      overlay.querySelector('#tc-img-close')?.addEventListener('click', close);
+      overlay.querySelector('#tc-img-download')?.addEventListener('click', () => {
+        void saveViaFileExplorer();
+      });
+      overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+      overlay.addEventListener('contextmenu', e => { e.preventDefault(); close(); });
+    } catch (err) {
+      CommonUI.showAlert('导出图片失败：' + (err?.message || String(err)), '小黑猫提醒您');
+    }
   }
 
   function screenshot() {

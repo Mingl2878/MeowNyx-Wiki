@@ -12,6 +12,13 @@
 - Wiki 启动适配代码：`rkpp/launch.py`；变更声明：`legal/RKPP-MODIFICATIONS.md`。
 - 不分发本机密钥、网卡标识、采集日志、PCAP、个人配置、账号归档或玩家战报数据库，不分发或自动安装 Npcap 驱动。
 
+## RocoTactics
+
+- 原项目：RocoTactics（洛克王国：世界 PvP 战术助手，`https://github.com/JieLeo/RocoTactics`）。
+- 原作者：Leo331（JieLeo）。Copyright (c) 2026 Leo331。
+- 原许可：MIT License，原文位于 `legal/licenses/rocotactics/LICENSE`。
+- 适配与集成范围：`internal/rocobin/`（`RocoBinData` 二进制表解码与本地 Pak 解包更新流程）、`tools/NrcUnpack.exe`（基于 `whoisnian/CUE4Parse` `rocom` 分支）、`js/battle-assistant-engine.js` 与 `js/pages/battle-assistant.js`（对战助手 31 性格联合约束收窄、被动特性修正与 6v6 演示回放）。
+
 ## 便携 Python 与 Python 依赖
 
 下列现有原许可文件随整个经 SHA256 核验的 RKPP 清单原样分发，不用简短概述替代许可正文。

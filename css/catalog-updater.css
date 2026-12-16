@@ -46,11 +46,29 @@
 #ud-tab-content .catalog-updater .cu-details-button { padding: 4px 12px; }
 /* Native dialog supplies top-layer modality, focus containment and Escape;
    appearance and bounded, keyboard-scrollable contents belong to this page. */
-#ud-tab-content .catalog-updater .cu-detail-modal { width: min(900px, calc(100vw / var(--page-zoom, 1) - 32px)); max-width: none; max-height: calc(100vh / var(--page-zoom, 1) - 32px); box-sizing: border-box; padding: 0; border: 1px solid var(--border); border-radius: 12px; color: var(--text-primary); background: var(--bg-card); box-shadow: 0 16px 64px #0006; overflow: hidden; }
+#ud-tab-content .catalog-updater .cu-detail-modal { width: min(900px, calc(100vw / var(--page-zoom, 1) - 32px)); max-width: none; max-height: calc(100vh / var(--page-zoom, 1) - 32px); margin: auto; box-sizing: border-box; padding: 0; border: 1px solid var(--border); border-radius: var(--radius, 12px); color: var(--text-primary); background: var(--bg-card); box-shadow: var(--shadow-lg, 0 16px 64px #0006); overflow: hidden; }
 #ud-tab-content .catalog-updater .cu-detail-modal[open] { display: flex; flex-direction: column; }
-#ud-tab-content .catalog-updater .cu-detail-modal::backdrop { background: #0009; }
+#ud-tab-content .catalog-updater .cu-detail-modal::backdrop { background: rgba(0, 0, 0, 0.45); }
 #ud-tab-content .catalog-updater .cu-detail-header { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px; border-bottom: 1px solid var(--border); }
 #ud-tab-content .catalog-updater .cu-detail-header h4 { min-width: 0; max-height: calc(25vh / var(--page-zoom, 1)); overflow: auto; margin: 0; }
 #ud-tab-content .catalog-updater .cu-detail-header button { flex: 0 0 auto; }
 #ud-tab-content .catalog-updater .cu-detail-body { min-height: 0; padding: 16px; overflow: auto; overscroll-behavior: contain; }
 #ud-tab-content .catalog-updater .cu-detail-body pre + h4 { margin-top: 20px; }
+#ud-tab-content .catalog-updater .cu-confirm-modal { width: min(440px, calc(100vw / var(--page-zoom, 1) - 32px)); margin: auto; border-radius: var(--radius, 12px); box-shadow: var(--shadow-lg, 0 16px 64px #0006); }
+#ud-tab-content .catalog-updater .cu-confirm-modal .cu-detail-header { position: relative; justify-content: center; align-items: center; padding: 16px 44px; background: var(--bg-secondary); }
+#ud-tab-content .catalog-updater .cu-confirm-modal .cu-detail-header h4 { text-align: center; font-size: 16px; font-weight: 700; color: var(--text-primary); }
+#ud-tab-content .catalog-updater .cu-confirm-modal .cu-detail-header button { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); padding: 2px 8px; }
+#ud-tab-content .catalog-updater .cu-confirm-body { padding: 22px 20px; font-size: 14px; line-height: 1.7; text-align: center; white-space: pre-wrap; color: var(--text-primary); }
+#ud-tab-content .catalog-updater .cu-confirm-footer { display: flex; flex: 0 0 auto; justify-content: center; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--border); background: var(--bg-secondary); }
+#ud-tab-content .catalog-updater .cu-changes-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+#ud-tab-content .catalog-updater .cu-changes-toolbar h4 { margin: 0; font-size: 16px; }
+#ud-tab-content .catalog-updater .cu-learning-diff { font-size: 12px; color: var(--accent); margin-left: 4px; }
+#ud-tab-content .ud-local-pak-panel { margin-bottom: 16px; padding: clamp(12px, 3vw, 24px); color: var(--text-primary); }
+#ud-tab-content .ud-local-pak-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+#ud-tab-content .ud-local-pak-header h3 { margin: 0; font-size: 16px; font-weight: 700; }
+#ud-tab-content .ud-local-pak-credit { color: var(--text-secondary); font-size: 12px; }
+#ud-tab-content .ud-local-pak-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+#ud-tab-content .ud-local-pak-row input[type="text"] { flex: 1 1 280px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-size: 13px; }
+#ud-tab-content .ud-local-pak-hint { color: var(--text-secondary); font-size: 12px; margin: 6px 0 0; }
+#ud-tab-content .ud-local-pak-advanced { margin-top: 10px; font-size: 13px; color: var(--text-secondary); }
+#ud-tab-content .ud-local-pak-advanced summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }

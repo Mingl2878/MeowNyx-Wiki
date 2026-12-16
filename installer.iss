@@ -13,13 +13,13 @@
 AppId={{B7A5C4E2-9F8D-4A3E-8E6F-2C1D5A9B7E4F}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} 版本{#MyAppVersion}
+AppVerName=小黑猫wiki_{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=dist
-OutputBaseFilename=小黑猫Wiki-Setup-v{#MyAppVersion}
+OutputBaseFilename=小黑猫wiki_{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible

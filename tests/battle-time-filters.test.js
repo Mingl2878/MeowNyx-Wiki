@@ -96,13 +96,15 @@ test('before S1 yields null and no future buttons, including on its boundary mor
   assert.deepEqual(all[0].weeks.map(w => w.started), [true, false, false, false, false, false, false, false]);
 });
 
-test('future numbering continues over December/January and leap years', () => {
+test('future numbering continues over December/January and leap years (with S6 having 10 weeks)', () => {
   assert.equal(Time.currentSeason(local(2026, 12, 31, 3, 59)), 5);
   assert.equal(Time.currentSeason(local(2026, 12, 31)), 6);
   assert.equal(Time.currentSeason(local(2027, 1, 1)), 6);
   assertLocal(Time.bounds(6).from, 2026, 12, 31);
-  assertLocal(Time.bounds(6).to, 2027, 2, 25);
-  assert.equal(Time.currentSeason(local(2027, 2, 25)), 7);
+  assertLocal(Time.bounds(6).to, 2027, 3, 11);
+  assert.equal(Time.seasons(local(2027, 3, 5)).at(-1).weeks.length, 10);
+  assert.equal(Time.currentSeason(local(2027, 3, 11, 3, 59)), 6);
+  assert.equal(Time.currentSeason(local(2027, 3, 11)), 7);
   assert.equal(Time.seasons(local(2027, 1, 1)).at(-1).name, 'S6');
   for (const now of [local(2028, 2, 29), local(2035, 1, 1), local(2100, 3, 1)]) {
     const number = Time.currentSeason(now);

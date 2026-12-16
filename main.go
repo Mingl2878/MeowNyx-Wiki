@@ -496,6 +496,10 @@ func handleAPI(w http.ResponseWriter, r *http.Request) {
 		handleUserConfig(w, r)
 		return
 	}
+	if path == "/api/save-image" {
+		handleSaveImage(w, r)
+		return
+	}
 	if path == "/api/settings" {
 		if !guardUserConfigRequest(w, r) {
 			return
@@ -633,6 +637,10 @@ func handleAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/api/add/move" && r.Method == http.MethodPost {
 		handleAddMove(w, r)
+		return
+	}
+	if path == "/api/edit/move" && r.Method == http.MethodPost {
+		handleEditMove(w, r)
 		return
 	}
 	// ---- 打开外链 ----
@@ -1331,6 +1339,104 @@ func handleAddMoveFiles(w http.ResponseWriter, r *http.Request, filePath string)
 		return
 	}
 
+	writeJSON(w, 200, []byte(`{"ok":true}`))
+}
+
+func handleEditMove(w http.ResponseWriter, r *http.Request) {
+	if activeCatalog != nil {
+		activeCatalog.handleManual(w, r, "edit-move")
+		return
+	}
+	handleEditMoveFiles(w, r, getMovesFilePath())
+}
+
+func handleEditMoveFiles(w http.ResponseWriter, r *http.Request, filePath string) {
+	dataEditMu.Lock()
+	defer dataEditMu.Unlock()
+	var req struct {
+		ID          int    `json:"id"`
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		Category    string `json:"category"`
+		Power       int    `json:"power"`
+		Energy      int    `json:"energy"`
+		Combo       int    `json:"combo"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, []byte(`{"ok":false,"error":"无效的请求"}`))
+		return
+	}
+	if req.ID <= 0 || strings.TrimSpace(req.Name) == "" {
+		writeJSON(w, 400, []byte(`{"ok":false,"error":"技能ID和名称不能为空"}`))
+		return
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		writeDataError(w, fmt.Errorf("read data: %w", err))
+		return
+	}
+	var moves []map[string]interface{}
+	if err := json.Unmarshal(data, &moves); err != nil {
+		writeDataError(w, fmt.Errorf("parse data: %w", err))
+		return
+	}
+
+	catMap := map[string]string{
+		"物攻": "Physical Attack", "魔攻": "Magic Attack",
+		"状态": "Status", "防御": "Defense",
+		"条件攻击": "Conditional Attack", "能量": "Energy",
+	}
+	catEn := catMap[req.Category]
+	if catEn == "" {
+		catEn = "Status"
+	}
+
+	found := false
+	for _, m := range moves {
+		id, err := numericMonsterID(m["id"])
+		if err != nil || id != req.ID {
+			continue
+		}
+		found = true
+		m["move_type"] = map[string]interface{}{"name": req.Type}
+		m["localized"] = map[string]interface{}{
+			"zh": map[string]interface{}{
+				"name":        strings.TrimSpace(req.Name),
+				"description": strings.TrimSpace(req.Description),
+			},
+		}
+		m["move_category"] = catEn
+		m["energy_cost"] = req.Energy
+		if (catEn == "Status" || catEn == "Defense") && req.Power <= 0 {
+			m["power"] = nil
+		} else {
+			m["power"] = req.Power
+		}
+		if req.Combo <= 1 {
+			if m["base_combo"] != nil {
+				m["base_combo"] = nil
+			}
+		} else {
+			m["base_combo"] = req.Combo
+		}
+		break
+	}
+	if !found {
+		writeJSON(w, 404, []byte(`{"ok":false,"error":"未找到对应的技能"}`))
+		return
+	}
+
+	out, err := json.MarshalIndent(moves, "", "  ")
+	if err != nil {
+		writeDataError(w, fmt.Errorf("marshal moves: %w", err))
+		return
+	}
+	if err := commitDataWrites([]preparedDataWrite{{filePath, data, out}}); err != nil {
+		writeDataError(w, err)
+		return
+	}
 	writeJSON(w, 200, []byte(`{"ok":true}`))
 }
 

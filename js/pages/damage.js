@@ -32,6 +32,86 @@ const DamagePage = (function () {
   let appliedFireAttackBonus = 0;
   let appliedAbuAttackBonus = 0, nativeAbuBuffOverridden = false, battleAbuBuffOverridden = false;
   let abuBlankSuspended = false; // A blank read drops tracking without writing an override marker.
+  const fireGiantStacks = { attacker: 10, defender: 10 };
+  let appliedFireGiantAtkBonus = 0, appliedFireGiantDefBonus = 0;
+  const NO_SKILL_MEMORY_SEED_IDS = new Set([11, 12, 13, 14, 172, 173, 174, 175, 545, 546, 547, 623, 648]);
+  let noMemorySkillSimulation = {};
+  const noMemoryLevels = { attacker: new Map(), defender: new Map() };
+  function isNoSkillMemoryPet(petOrId) {
+    const id = typeof petOrId === 'object' ? petOrId?.id : Number(petOrId);
+    if (!Number.isInteger(id) || id <= 0) return false;
+    if (NO_SKILL_MEMORY_SEED_IDS.has(id)) return true;
+    try {
+      const m = typeof petOrId === 'object' && petOrId ? petOrId : RKData.getMonsterById?.(id);
+      if (!m) return false;
+      if (NO_SKILL_MEMORY_SEED_IDS.has(m.evolves_from_id) || NO_SKILL_MEMORY_SEED_IDS.has(m.leader_of_id) || NO_SKILL_MEMORY_SEED_IDS.has(m.main_form_id)) return true;
+      if (Array.isArray(m.evolution_members) && m.evolution_members.some(mid => NO_SKILL_MEMORY_SEED_IDS.has(mid))) return true;
+    } catch (_) {}
+    return false;
+  }
+  function isBeeQueen(pet) {
+    return pet?.id === 174 || pet?.id === 175 || pet?.id === 173 || pet?.id === 172;
+  }
+  function isFireGiant(pet) {
+    return pet?.id === 547 || pet?.id === 546 || pet?.id === 545 || isBeeQueen(pet);
+  }
+  function getFireGiantTraitParams(pet) {
+    if (isBeeQueen(pet)) {
+      let pctPerStack = pet?.id === 175 ? 15 : 10, maxStacks = 8, defaultStacks = 5;
+      try {
+        const desc = String(pet?.trait?.localized?.zh?.description || '');
+        const pm = desc.match(/攻防速\s*[+＋]\s*(\d+)\s*%/);
+        if (pm) pctPerStack = parseInt(pm[1], 10) || pctPerStack;
+      } catch (_) {}
+      return { pctPerStack, spdPerStack: 0, spdPctPerStack: pctPerStack, maxStacks, defaultStacks };
+    }
+    let pctPerStack = 10, spdPerStack = 10, maxStacks = 10, defaultStacks = 10;
+    try {
+      const desc = String(pet?.trait?.localized?.zh?.description || '');
+      const pm = desc.match(/攻防\s*[+＋]\s*(\d+)\s*%/);
+      if (pm) pctPerStack = parseInt(pm[1], 10) || 10;
+      const sm = desc.match(/速度\s*[+＋]\s*(\d+)/);
+      if (sm) spdPerStack = parseInt(sm[1], 10) || 10;
+      const mm = desc.match(/最多触发\s*(\d+)\s*次/);
+      if (mm) {
+        maxStacks = parseInt(mm[1], 10) || 10;
+        defaultStacks = maxStacks;
+      }
+    } catch (_) {}
+    return { pctPerStack, spdPerStack, spdPctPerStack: 0, maxStacks, defaultStacks };
+  }
+  function getStackCount(side, pet = levelPet(side)) {
+    if (!isFireGiant(pet)) return 0;
+    const { maxStacks, defaultStacks } = getFireGiantTraitParams(pet);
+    const cur = fireGiantStacks[side] ?? defaultStacks;
+    return Math.min(maxStacks, Math.max(0, cur));
+  }
+  function syncFireGiantTraitEffects() {
+    const atkFg = isFireGiant(state.atkPet);
+    const atkParams = getFireGiantTraitParams(state.atkPet);
+    const atkStacks = getStackCount('attacker', state.atkPet);
+    const targetAtkBonus = atkFg ? atkStacks * atkParams.pctPerStack : 0;
+    if (targetAtkBonus !== appliedFireGiantAtkBonus) {
+      const curBuff = Number(state.buff) || 0;
+      state.buff = curBuff - appliedFireGiantAtkBonus + targetAtkBonus;
+      appliedFireGiantAtkBonus = targetAtkBonus;
+      const buffEl = document.getElementById('buff');
+      if (buffEl) buffEl.value = state.buff;
+    }
+
+    const defFg = isFireGiant(state.defPet);
+    const defParams = getFireGiantTraitParams(state.defPet);
+    const defStacks = getStackCount('defender', state.defPet);
+    const targetDefBonus = defFg ? defStacks * defParams.pctPerStack : 0;
+    if (targetDefBonus !== appliedFireGiantDefBonus) {
+      const curDefMod = Number(state.defenseMod) || 0;
+      const nextDefMod = curDefMod - appliedFireGiantDefBonus + targetDefBonus;
+      state.defenseMod = String(nextDefMod);
+      appliedFireGiantDefBonus = targetDefBonus;
+      const defModEl = document.getElementById('defenseMod');
+      if (defModEl) defModEl.value = state.defenseMod;
+    }
+  }
   const ABU_DESCRIPTIONS = Object.freeze([
     '己方精灵每使用1次能耗为3的技能，自己入场前等级+2。在战斗中每提升1级，获得物攻+5%，低于80级时受到伤害+30%。',
     '在战斗中每提升1级，获得物攻+5%，低于80级时受到伤害+30%。'
@@ -88,11 +168,19 @@ const DamagePage = (function () {
   function battleStat(side, stat) {
     const prefix = side === 'attacker' ? 'atk' : 'def', pet = state[prefix + 'Pet'];
     const overlay = battleSides[side], nature = state[prefix + 'Nature'][stat] || 0;
+    let val;
     if (overlay) {
       const iv = Object.hasOwn(overlay.iv, stat) ? overlay.iv[stat] : state[prefix + 'IV'][stat] ? 60 : 0;
-      return BattleMath.statFromEffectiveIV(getBaseStat(pet, stat), stat, nature, iv, effectiveLevel(side));
+      val = BattleMath.statFromEffectiveIV(getBaseStat(pet, stat), stat, nature, iv, effectiveLevel(side));
+    } else {
+      val = getPetStat(pet, stat, nature, !!state[prefix + 'IV'][stat], effectiveLevel(side));
     }
-    return getPetStat(pet, stat, nature, !!state[prefix + 'IV'][stat], effectiveLevel(side));
+    if (stat === 'speed' && isFireGiant(pet)) {
+      const { spdPerStack, spdPctPerStack } = getFireGiantTraitParams(pet);
+      const stacks = getStackCount(side, pet);
+      val = BattleMath.basePower(val, stacks * spdPerStack, stacks * (spdPctPerStack || 0));
+    }
+    return val;
   }
   function battleIVText(side, stat) {
     const overlay = battleSides[side], prefix = side === 'attacker' ? 'atk' : 'def';
@@ -191,17 +279,25 @@ const DamagePage = (function () {
   const wolfLevels = { attacker: new Map(), defender: new Map() };
   const isWolf = pet => typeof PetLevels !== 'undefined' && PetLevels.isWolf(pet, RKData.getMonsters?.() || []);
   const speciesLevelConfig = pet => typeof PetLevels !== 'undefined' ? PetLevels.config(pet) : { enabled: pet?.level_configurable === true, min: 1, max: 99, step: 10, defaultLevel: pet?.default_level || 99 };
-  const configurableLevel = pet => speciesLevelConfig(pet).enabled || isWolf(pet);
+  const configurableLevel = pet => speciesLevelConfig(pet).enabled || isWolf(pet) || isFireGiant(pet);
   function wolfRecord(side, pet = levelPet(side)) {
     if (!wolfLevels[side].has(pet.id)) wolfLevels[side].set(pet.id, { mode: 'final', slider: 60, manual: '' });
     return wolfLevels[side].get(pet.id);
   }
   function sideLevelConfig(side, pet = levelPet(side)) {
+    if (isFireGiant(pet)) {
+      const { maxStacks, defaultStacks } = getFireGiantTraitParams(pet);
+      return { enabled: true, min: 0, max: maxStacks, step: 1, defaultLevel: defaultStacks, isStackControl: true };
+    }
     if (battleSides[side]) return { enabled: true, min: 1, max: 99, step: 1, defaultLevel: 60 };
     return isWolf(pet) ? PetLevels.wolfConfig(wolfRecord(side, pet).mode) : speciesLevelConfig(pet);
   }
   function levelSteps(side) {
-    return typeof PetLevels !== 'undefined' ? PetLevels.steps(sideLevelConfig(side)) : LEVEL_STEPS;
+    const cfg = sideLevelConfig(side);
+    if (cfg.isStackControl) {
+      return Array.from({ length: cfg.max - cfg.min + 1 }, (_, i) => cfg.min + i);
+    }
+    return typeof PetLevels !== 'undefined' ? PetLevels.steps(cfg) : LEVEL_STEPS;
   }
   let closeLevelMenu = null, activeLevelMenu = null;
   const levelControlDisposers = new Map();
@@ -211,6 +307,12 @@ const DamagePage = (function () {
     if (isBattleSimulation() && battleLooseLevels[side]) return { ...battleLooseLevels[side] };
     if (isWolf(pet)) return { ...wolfRecord(side, pet) };
     const policy = sideLevelConfig(side, pet);
+    if (isNoSkillMemoryPet(pet)) {
+      if (!noMemoryLevels[side].has(pet.id)) {
+        noMemoryLevels[side].set(pet.id, { slider: policy.defaultLevel, manual: '' });
+      }
+      return { ...noMemoryLevels[side].get(pet.id) };
+    }
     const raw = window.UserConfig?.getObject('rk_damage_levels', {})?.[pet?.id]?.[side];
     const manual = String(raw?.manual ?? '');
     return {
@@ -220,6 +322,7 @@ const DamagePage = (function () {
     };
   }
   function effectiveLevel(side) {
+    if (isFireGiant(levelPet(side))) return 60;
     if (battleSides[side]?.level) { const value = battleSides[side].level; return value.manual === '' ? value.slider : Number(value.manual); }
     if (!sideLevelConfig(side).enabled) return 60;
     const value = levelRecord(side);
@@ -247,6 +350,18 @@ const DamagePage = (function () {
   function setLevelPreference(side, changes) {
     const pet = levelPet(side);
     if (!['attacker', 'defender'].includes(side) || !sideLevelConfig(side).enabled) return Promise.resolve(false);
+    if (isFireGiant(pet)) {
+      const steps = levelSteps(side);
+      if (Object.hasOwn(changes, 'slider') && steps.includes(changes.slider)) {
+        fireGiantStacks[side] = changes.slider;
+        syncFireGiantTraitEffects();
+        updateSpecialPower();
+        updateFinalPower();
+        refreshLevelChange();
+        return Promise.resolve(true);
+      }
+      return Promise.resolve(false);
+    }
     if (Object.hasOwn(changes, 'slider') && !levelSteps(side).includes(changes.slider)) return Promise.resolve(false);
     const policy = sideLevelConfig(side);
     if (Object.hasOwn(changes, 'manual') && changes.manual !== '' &&
@@ -264,6 +379,12 @@ const DamagePage = (function () {
       commitAbuBuff(prepared.plan); refreshLevelChange(); return Promise.resolve(true);
     }
     if (isWolf(pet)) { wolfLevels[side].set(pet.id, next); commitAbuBuff(prepared.plan); refreshLevelChange(); return Promise.resolve(true); }
+    if (isNoSkillMemoryPet(pet)) {
+      noMemoryLevels[side].set(pet.id, next);
+      commitAbuBuff(prepared.plan);
+      refreshLevelChange();
+      return Promise.resolve(true);
+    }
     if (isBattleSimulation()) {
       battleLooseLevels[side] = next; commitAbuBuff(prepared.plan); refreshLevelChange(); return Promise.resolve(true);
     }
@@ -279,6 +400,11 @@ const DamagePage = (function () {
   }
   function stepLevelPreference(side, direction) {
     if (!['attacker', 'defender'].includes(side) || !sideLevelConfig(side).enabled || ![-1, 1].includes(direction)) return Promise.resolve(false);
+    if (isFireGiant(levelPet(side))) {
+      const cur = getStackCount(side), steps = levelSteps(side);
+      const next = direction < 0 ? steps.slice().reverse().find(v => v < cur) : steps.find(v => v > cur);
+      return next === undefined ? Promise.resolve(false) : setLevelPreference(side, { slider: next });
+    }
     const level = effectiveLevel(side), steps = levelSteps(side);
     const next = direction < 0 ? steps.slice().reverse().find(value => value < level) : steps.find(value => value > level);
     return next === undefined ? Promise.resolve(false) : setLevelPreference(side, { slider: next });
@@ -313,18 +439,20 @@ const DamagePage = (function () {
     if (!controls) return;
     controls.hidden = !special;
     if (!special) return;
-    const level = effectiveLevel(side), policy = sideLevelConfig(side), steps = levelSteps(side);
+    const isFg = isFireGiant(levelPet(side));
+    const level = isFg ? getStackCount(side) : effectiveLevel(side);
+    const policy = sideLevelConfig(side), steps = levelSteps(side);
     const output = document.getElementById(`${side}-level-value`);
-    output.textContent = `lv：${level}`;
+    output.textContent = isFg ? `层数：${level}` : `lv：${level}`;
     output.title = levelPet(side)?.data_note || '';
-    output.setAttribute('aria-label', `${side === 'attacker' ? '攻击方' : '防守方'}等级 ${level}`);
+    output.setAttribute('aria-label', isFg ? `${side === 'attacker' ? '攻击方' : '防守方'}被动层数 ${level}` : `${side === 'attacker' ? '攻击方' : '防守方'}等级 ${level}`);
     const slider = document.getElementById(`${side}-level-slider`);
     // An old off-grid value is preserved, not silently quantized on load. Only
     // the thumb uses the nearest point; text/AT and +/- use the real level.
     const nearest = steps.reduce((best, value, index) => Math.abs(value - level) < Math.abs(steps[best] - level) ? index : best, 0);
     slider.max = steps.length - 1;
     slider.value = nearest;
-    slider.setAttribute('aria-valuetext', `${level}级${steps.includes(level) ? '' : '（已记忆等级；操作后使用快捷档位）'}`);
+    slider.setAttribute('aria-valuetext', isFg ? `${level}层` : `${level}级${steps.includes(level) ? '' : '（已记忆等级；操作后使用快捷档位）'}`);
     document.getElementById(`${side}-level-decrease`).disabled = level <= policy.min;
     document.getElementById(`${side}-level-increase`).disabled = level >= policy.max;
   }
@@ -440,6 +568,7 @@ const DamagePage = (function () {
   const simulationKey = move => state.atkPet && move ? `${state.atkPet.id}:${move.id}` : null;
   function simulationRecord(move) {
     if (isBattleSimulation()) return battleSkillMemory[simulationKey(move)] || {};
+    if (isNoSkillMemoryPet(state.atkPet)) return noMemorySkillSimulation[simulationKey(move)] || {};
     return window.UserConfig.getObject('rk_skill_simulation', {})[simulationKey(move)] || {};
   }
   function rememberedFireAttackBonus() {
@@ -495,6 +624,7 @@ const DamagePage = (function () {
   function saveSimulation(move, record) {
     const key = simulationKey(move);
     if (isBattleSimulation()) { if (key) battleSkillMemory[key] = { ...battleSkillMemory[key], ...record }; return; }
+    if (isNoSkillMemoryPet(state.atkPet)) { if (key) noMemorySkillSimulation[key] = { ...(noMemorySkillSimulation[key] || {}), ...record }; return; }
     if (key) void window.UserConfig.patch('rk_skill_simulation', { [key]: { ...simulationRecord(move), ...record } });
   }
   function syncPowerInput() {
@@ -986,7 +1116,10 @@ const DamagePage = (function () {
           </div>
           <div class="process-header">
             <h4 class="process-title">计算过程</h4>
-            <div class="process-buttons">
+            <div class="process-buttons" style="display:inline-flex;align-items:center;gap:8px;">
+              <button id="copyImageBtn" class="process-copy-btn" title="截图计算过程">
+                <img src="assets/icons/ui/icon_copy.png" alt="截图" class="button-icon"> 截图
+              </button>
               <button id="copyProcessBtn" class="process-copy-btn" title="复制计算过程">
                 <img src="assets/icons/ui/icon_copy.png" alt="复制" class="button-icon"> 复制
               </button>
@@ -1072,6 +1205,65 @@ const DamagePage = (function () {
   }
 
   /* 技能图标模块：显示攻击方可携带的攻击技能，点击填入威力和属性 */
+  function deriveDynamicRightSkillSelect(current, move, shortAttribute) {
+    if (!move || !RKData.isAttackMove?.(move)) return null;
+    const basePw = Number(move.power) || 0;
+    const baseCombo = Number(move.base_combo) > 0 ? Number(move.base_combo) : 1;
+    const desc = String(RKData.getMoveDesc ? RKData.getMoveDesc(move) : (move.localized?.zh?.description || ''));
+    let rightPw = basePw;
+    let rightCombo = baseCombo;
+    let changed = false;
+
+    const addPwMatch = desc.match(/(?:本次技能)?威力\s*[+＋]\s*(\d+)(?!\s*%)/);
+    const subPwMatch = desc.match(/(?:本次技能)?威力\s*[-－]\s*(\d+)(?!\s*%)/);
+    const multPwMatch = desc.match(/(?:本次技能)?威力(?:变为|提升至)\s*(\d+(?:\.\d+)?)\s*倍/);
+    const pctPwMatch = desc.match(/(?:本次技能)?威力\s*[+＋]\s*(\d+)\s*%/);
+    if (addPwMatch) {
+      rightPw = basePw + parseInt(addPwMatch[1], 10);
+      changed = true;
+    } else if (subPwMatch) {
+      rightPw = Math.max(0, basePw - parseInt(subPwMatch[1], 10));
+      changed = true;
+    } else if (multPwMatch) {
+      rightPw = Math.round(basePw * parseFloat(multPwMatch[1]));
+      changed = true;
+    } else if (pctPwMatch) {
+      rightPw = BattleMath.basePower(basePw, 0, parseInt(pctPwMatch[1], 10));
+      changed = true;
+    } else if (/威力[^\n，。；]*翻倍/.test(desc)) {
+      rightPw = basePw * 2;
+      changed = true;
+    }
+
+    const addComboMatch = desc.match(/(?:本次技能)?连击数\s*[+＋]\s*(\d+)/);
+    const setComboMatch = desc.match(/本(?:次)?技能(?:连击数)?变为\s*(\d+)\s*连击/);
+    if (addComboMatch) {
+      rightCombo = baseCombo + parseInt(addComboMatch[1], 10);
+      changed = true;
+    } else if (setComboMatch) {
+      rightCombo = parseInt(setComboMatch[1], 10);
+      changed = true;
+    } else if (/连击数翻倍/.test(desc)) {
+      rightCombo = baseCombo * 2;
+      changed = true;
+    }
+
+    if (!changed) return null;
+    const d = SkillVariants.describe(move);
+    return {
+      applied: true,
+      state: {
+        ...current,
+        basePower: rightPw,
+        basePowerExpression: '',
+        comboCount: rightCombo,
+        skillType: d.skillType,
+        skillAttr: shortAttribute ?? d.element,
+        currentSkillName: d.name
+      }
+    };
+  }
+
   function renderSkillIcons() {
     const grid = document.getElementById('skill-icons-grid');
     if (!grid) return;
@@ -1123,7 +1315,7 @@ const DamagePage = (function () {
     }
 
     if (baseSkills.length > 0) {
-      html += `<div class="skill-icon-group"><div class="skill-icon-group-title">基础技能</div><div class="skill-icons-subgrid">${baseSkills.map(buildSkillIconHtml).join('')}</div></div>`;
+      html += `<div class="skill-icon-group"><div class="skill-icon-group-title">基础技能（左键应用技能效果，右键应用技能特殊效果）</div><div class="skill-icons-subgrid">${baseSkills.map(buildSkillIconHtml).join('')}</div></div>`;
     }
     if (bloodlineSkills.length > 0) {
       html += `<div class="skill-icon-group"><div class="skill-icon-group-title">血脉技能</div><div class="skill-icons-subgrid">${bloodlineSkills.map(buildSkillIconHtml).join('')}</div></div>`;
@@ -1153,10 +1345,13 @@ const DamagePage = (function () {
             fireGrowth = { bonus: simulation.fireAttackBonus, current, previousBonus };
           }
         } catch (error) { showSkillNotice(error.message); return; }
-        const result = simulation ? (simulation.applied ? {
+        let result = simulation ? (simulation.applied ? {
           applied: true, state: { ...state, ...simulation.values, skillType: SkillVariants.describe(move).skillType,
             skillAttr: short, currentSkillName: RKData.getMoveName(move) }
         } : { applied: false, notice: '此技能没有中键模拟操作' }) : SkillVariants.select(state, move, side, short);
+        if (!result.applied && !simulation && side === 'right' && SkillVariants.describe(move).disposition === 'manual-only') {
+          result = deriveDynamicRightSkillSelect(state, move, short) || result;
+        }
         if (!result.applied) {
           showSkillNotice(item.dataset.skillName + '：未应用；请查看提示并手动设置。', result.notice);
           return; // No value, highlight, snapshot, or profile writes.
@@ -1329,7 +1524,10 @@ const DamagePage = (function () {
     const snapshot = Object.fromEntries(Object.keys(SKILL_DEFAULTS).map(key => [key, state[key]]));
     // The pair's powerCount is the shared use count (an explicit manual-power
     // detach may retain growth). Save only independent manual buff, never bake in growth twice.
-    snapshot.buff = buffWithFireAttack(0, state.buff, appliedFireAttackBonus + appliedAbuAttackBonus);
+    snapshot.buff = buffWithFireAttack(0, state.buff, appliedFireAttackBonus + appliedAbuAttackBonus + appliedFireGiantAtkBonus);
+    if (appliedFireGiantDefBonus) {
+      snapshot.defenseMod = String((Number(state.defenseMod) || 0) - appliedFireGiantDefBonus);
+    }
     // Temporary target percentages are not attacker manual memory.
     if (isLevelDefenderOverride()) snapshot.percentBonus = bonusOverrides.percentBonus.manual;
     return snapshot;
@@ -1343,15 +1541,16 @@ const DamagePage = (function () {
   }
   function saveSkillConfig(petId) {
     if (isBattleSimulation()) return;
-    if (petId) void window.UserConfig.patch('rk_damage_skill_configs', {
+    if (petId && !isNoSkillMemoryPet(petId)) void window.UserConfig.patch('rk_damage_skill_configs', {
       [petId]: { ...loadSkillConfig(petId), ...skillSnapshot(),
         ...(Number(petId) === 623 ? { abuBuffOverridden: nativeAbuBuffOverridden } : {}),
         ...Object.fromEntries(Object.entries(bonusOverrides).filter(([,v]) => v).map(([k,v]) => [k,v.manual])) }
     });
     // Also remember edits made without an attacker. This is NOT per-pet memory.
-    saveActiveSkill();
+    if (!isNoSkillMemoryPet(petId)) saveActiveSkill();
   }
   function loadSkillConfig(petId) {
+    if (isNoSkillMemoryPet(petId)) return null;
     return petId ? window.UserConfig.getObject('rk_damage_skill_configs', {})[petId] || null : null;
   }
   function writeSkillInputs() {
@@ -1371,6 +1570,7 @@ const DamagePage = (function () {
   function applySkillConfig(cfg) {
     // 目标精灵缺少的旧字段使用默认值，绝不继承上一只精灵的残留。
     appliedFireAttackBonus = 0; appliedAbuAttackBonus = 0; abuBlankSuspended = false;
+    appliedFireGiantAtkBonus = 0; appliedFireGiantDefBonus = 0;
     nativeAbuBuffOverridden = state.atkPet?.id === 623 && loadSkillConfig(623)?.abuBuffOverridden === true;
     Object.assign(state, SKILL_DEFAULTS);
     for (const key of Object.keys(SKILL_DEFAULTS)) {
@@ -1381,6 +1581,7 @@ const DamagePage = (function () {
     const growth = rememberedFireAttackBonus();
     if (growth) setFireAttackBonus(growth);
     commitAbuBuff(prepareAbuBuff({ fromState: true }));
+    syncFireGiantTraitEffects();
     writeSkillInputs();
     if (hasLevelDefenderEffect()) checkJmfzBonus();
     checkSameType();
@@ -1421,7 +1622,16 @@ const DamagePage = (function () {
     if (side === 'attacker') {
       // User edits already save per-pet memory. Role changes save only the active view.
       state.atkPet = pet; state.atkNature = config.nature; state.atkIV = config.iv;
+      if (isNoSkillMemoryPet(pet)) {
+        noMemorySkillSimulation = {};
+        noMemoryLevels.attacker.delete(pet.id);
+      }
+      if (isFireGiant(pet)) {
+        fireGiantStacks.attacker = getFireGiantTraitParams(pet).defaultStacks;
+      }
+      appliedFireGiantAtkBonus = 0;
       applySkillMemory(pet.id);
+      syncFireGiantTraitEffects();
       applyTraitPowerDefaults(true);
       onAttackerSelected(source);
       // 保留机幕方舟独立覆盖规则；仅换精灵时应用，不在切页时重置。
@@ -1429,6 +1639,13 @@ const DamagePage = (function () {
       calculate();
     } else {
       state.defPet = pet; state.defNature = config.nature; state.defIV = config.iv;
+      if (isNoSkillMemoryPet(pet)) {
+        noMemoryLevels.defender.delete(pet.id);
+      }
+      if (isFireGiant(pet)) {
+        fireGiantStacks.defender = getFireGiantTraitParams(pet).defaultStacks;
+      }
+      syncFireGiantTraitEffects();
       onDefenderSelected(source);
     }
     searchBoxes[side]?.setValue(getPetName(pet), pet);
@@ -1451,15 +1668,25 @@ const DamagePage = (function () {
       selectionTeams.attacker = team?.id || null;
       const saved = petConfiguration(atkPet.id, team);
       state.atkNature = saved.nature; state.atkIV = saved.iv;
+      if (isFireGiant(atkPet)) {
+        fireGiantStacks.attacker = getFireGiantTraitParams(atkPet).defaultStacks;
+      }
     }
     // Process startup alone chooses the dummy. Route navigation uses restoreFromState.
-    state.defPet = RKData.getMonsterById(9001) || null;
-    selectionTeams.defender = null;
-    if (state.defPet) {
-      const saved = petConfiguration(state.defPet.id);
+    // state.defPet = RKData.getMonsterById(9001) || null;
+    // selectionTeams.defender = null;
+    const defPet = selection.defender == null ? null : RKData.getMonsterById(Number(selection.defender));
+    if (defPet) {
+      state.defPet = defPet;
+      const team = selectionTeam(selection.defenderTeam, defPet.id);
+      selectionTeams.defender = team?.id || null;
+      const saved = petConfiguration(defPet.id, team);
       state.defNature = saved.nature; state.defIV = saved.iv;
+      if (isFireGiant(defPet)) {
+        fireGiantStacks.defender = getFireGiantTraitParams(defPet).defaultStacks;
+      }
     }
-    const active = window.UserConfig.getObject('rk_damage_view', {}).skill;
+    const active = isNoSkillMemoryPet(atkPet) ? null : window.UserConfig.getObject('rk_damage_view', {}).skill;
     // Populate inputs BEFORE any calculation reads the new DOM's 100 placeholders.
     applySkillConfig(active || loadSkillConfig(atkPet?.id) || SKILL_DEFAULTS);
     applyTraitPowerDefaults(true);
@@ -1550,8 +1777,12 @@ const DamagePage = (function () {
     [state.atkNature, state.defNature] = [state.defNature, state.atkNature];
     [state.atkIV, state.defIV] = [state.defIV, state.atkIV];
     [state.atkStatMode, state.defStatMode] = [state.defStatMode, state.atkStatMode];
+    [fireGiantStacks.attacker, fireGiantStacks.defender] = [fireGiantStacks.defender, fireGiantStacks.attacker];
     [selectionTeams.attacker, selectionTeams.defender] = [selectionTeams.defender, selectionTeams.attacker];
     [battleSides.attacker, battleSides.defender] = [battleSides.defender, battleSides.attacker];
+    if (isNoSkillMemoryPet(state.atkPet)) {
+      noMemorySkillSimulation = {};
+    }
     applySkillMemory(state.atkPet.id);
     applyTraitPowerDefaults(true);
     checkJmfzBonus();
@@ -1760,6 +1991,7 @@ const DamagePage = (function () {
     const steps = CalcEngine.buildSteps(r);
     stepsEl.innerHTML = steps.map(s => `<p class="process-step">${s}</p>`).join('');
     window._calcStepsText = steps.filter(s => !s.includes('step-blocked')).map(s => s.replace(/<[^>]*>/g, '')).join('\n');
+    window._lastDamageResult = r;
   }
 
   /* ============================================================
@@ -2003,12 +2235,270 @@ const DamagePage = (function () {
   /* ============================================================
    * 12. 计算过程折叠 & 复制
    * ============================================================ */
+  function findMatchedQuickSkillName(r) {
+    const grid = document.getElementById('skill-icons-grid');
+    if (!grid) return '';
+    const items = Array.from(grid.querySelectorAll('.skill-icon-item'));
+    const curTypeZh = r.skillTypeName;
+    const curAttrEn = RKData.getTypeEn(state.skillAttr);
+    const curBaseStr = String(r.basePowerExpression || r.basePower).trim();
+    const matchesRule = (el) => {
+      const tMatch = el.dataset.skillType === curTypeZh;
+      const eMatch = RKData.getTypeEn(el.dataset.skillElement) === curAttrEn;
+      const pwText = (el.querySelector('.skill-icon-power')?.textContent || '').trim();
+      return tMatch && eMatch && pwText === curBaseStr;
+    };
+    if (state.currentSkillName) {
+      const activeEl = items.find(el => el.dataset.skillName === state.currentSkillName);
+      if (activeEl && matchesRule(activeEl)) return state.currentSkillName;
+    }
+    const matched = items.find(matchesRule);
+    return matched ? (matched.dataset.skillName || '') : '';
+  }
+
+  function buildCopyStatBoxHtml(label, val, natureVal, ivVal) {
+    const natCls = natureVal === 1 ? 'active-positive' : natureVal === 2 ? 'active-negative' : '';
+    const natText = natureVal === 1 ? '性格+' : natureVal === 2 ? '性格-' : '性格';
+    const ivCls = ivVal ? 'active' : '';
+    return `<div class="final-stat-item" style="margin:0;width:fit-content;box-sizing:border-box;">
+      <span class="stat-label">${label}:</span>
+      <span class="stat-value accent">${val}</span>
+      <button type="button" class="nature-btn ${natCls}">${natText}</button>
+      <button type="button" class="iv-btn ${ivCls}">个体</button>
+    </div>`;
+  }
+
+  function buildCopySkillInputBoxesHtml(r) {
+    const boxes = [];
+    const addBox = (labelCls, labelText, valText, hasPercent = false, wide = false) => {
+      const boxW = wide ? 'width:176px;' : 'width:104px;';
+      const inputStyle = 'padding:5px 8px;font-size:12px;height:32px;line-height:20px;box-sizing:border-box;text-align:left;';
+      const innerInput = `<div class="input-with-suffix" style="width:100%;display:flex;align-items:center;"><input type="text" value="${valText}" readonly style="${inputStyle}${hasPercent ? 'padding-right:20px;' : ''}">${hasPercent ? '<span class="suffix" style="font-size:12px;right:7px;">%</span>' : ''}</div>`;
+      boxes.push(`<div class="input-group" style="flex:0 0 auto;min-width:0;${boxW}text-align:left;">
+        <label class="${labelCls}" style="font-size:12px;margin-bottom:4px;white-space:nowrap;text-align:left;">${labelText}</label>
+        ${innerInput}
+      </div>`);
+    };
+
+    if (r.fixedBonus !== 0) {
+      addBox('accent-label', '威力固定加成:', String(r.fixedBonus), false);
+    }
+    if (r.percentBonus !== 0) {
+      addBox('accent-label', '威力百分比加成:', String(r.percentBonus), true);
+    }
+    if (r.buffPercent !== 0) {
+      addBox('accent-label', '增减益buff:', String(r.buffPercent), true);
+    }
+    if (r.comboCount > 1) {
+      addBox('combo-label', '连击数:', String(r.comboCount), false);
+    }
+    if (r.starMeteorTriggered) {
+      addBox('star-meteor-label', '星陨印记:', `${r.starMeteorLayers}（幻系，等效威力${r.starMeteorBase}）`, false, true);
+    }
+    if (r.hasDefenseMod) {
+      addBox('defense-mod-label', '防守方增减益:', String(state.defenseMod), true);
+    }
+    if (r.hasDebuffMod) {
+      addBox('debuff-percent-label', '减伤百分比:', String(state.debuffPercent), true);
+    }
+    if (r.isManual) {
+      addBox('final-power-manual-label manual-active', '最终威力:', String(r.skillFinalPower), false);
+    }
+
+    if (!boxes.length) return '';
+    return `<div class="skill-card" style="box-shadow:none;border:none;padding:0;margin:4px auto;background:transparent;width:100%;">
+      <div class="input-row" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:flex-end;width:100%;margin:0 auto;">
+        ${boxes.join('')}
+      </div>
+    </div>`;
+  }
+
+  function buildCopyAtkSkillSubRowHtml(r) {
+    const displayedBase = r.basePowerExpression || r.basePower;
+    const quickSkillName = findMatchedQuickSkillName(r);
+    const attrIcon = getTypeIcon(state.skillAttr);
+    if (quickSkillName) {
+      const skillIconSrc = `assets/monster/skill/${encodeURIComponent(quickSkillName)}.png`;
+      return `<div style="display:flex;align-items:center;justify-content:center;gap:4px;min-height:30px;padding:3px 10px;background:var(--bg-secondary,#f5f6fa);border-radius:8px;font-size:12px;color:#111827;width:fit-content;box-sizing:border-box;white-space:nowrap;">
+        <img src="${skillIconSrc}" alt="${quickSkillName}" style="width:22px;height:22px;border-radius:4px;object-fit:cover;flex-shrink:0;" onerror="this.style.display='none'">
+        <span style="font-weight:700;">${quickSkillName}</span>
+        <img src="${attrIcon}" alt="${r.skillAttrFull}" style="width:15px;height:15px;object-fit:contain;flex-shrink:0;">
+        <span>[${r.skillAttrFull}·基础威力 ${displayedBase}]</span>
+      </div>`;
+    }
+    return `<div style="display:flex;align-items:center;justify-content:center;gap:3px;min-height:30px;padding:3px 10px;background:var(--bg-secondary,#f5f6fa);border-radius:8px;font-size:12px;color:#111827;width:fit-content;box-sizing:border-box;white-space:nowrap;">
+      <span>技能基础威力=${displayedBase}，技能属性</span>
+      <img src="${attrIcon}" alt="${r.skillAttrFull}" style="width:15px;height:15px;object-fit:contain;flex-shrink:0;">
+      <span>${r.skillAttrFull}</span>
+    </div>`;
+  }
+
+  function buildCopyImageSteps(r) {
+    const cDanger = 'var(--danger, #e53935)';
+    const lines = [];
+
+    // 提取技能设置卡片中非 0 的框框直接居中展示
+    const skillBoxesHtml = buildCopySkillInputBoxesHtml(r);
+    if (skillBoxesHtml) {
+      lines.push(skillBoxesHtml);
+    }
+
+    // 本系加成和属性克制（无步骤序号）
+    const sameTypeMark = r.isSameType ? '✓' : '×';
+    let effMark = '-';
+    if (r.typeEff <= 0.25) effMark = '××××';
+    else if (r.typeEff < 1) effMark = '×';
+    else if (r.typeEff >= 3) effMark = '✓✓✓';
+    else if (r.typeEff > 1) effMark = '✓';
+    lines.push(`本系加成：${sameTypeMark}，属性克制：${effMark}`);
+
+    // 技能最终威力与最终伤害（黑色，无步骤序号）
+    const finalPowerPart = `技能最终威力 = ${r.skillFinalPower}${r.isManual ? '（手动输入）' : ''}`;
+    const normalDamage = r.totalDamage - r.starMeteorDamage;
+    if (r.starMeteorDamage > 0) {
+      lines.push(`${finalPowerPart}，普通伤害 = ${normalDamage}，星陨追加伤害 = ${r.starMeteorDamage}，最终伤害 = <span style="font-weight:700;color:#111827;">${r.totalDamage}</span>`);
+    } else {
+      lines.push(`${finalPowerPart}，最终伤害 = <span style="font-weight:700;color:#111827;">${r.totalDamage}</span>`);
+    }
+
+    // 伤害占比（最终百分比为红色，无步骤序号）
+    lines.push(`伤害占比 = ${r.totalDamage} ÷ ${r.defHP} = <span style="color:${cDanger};font-weight:700;">${r.damagePercent.toFixed(2)}%</span>`);
+    return lines;
+  }
+
+  let defaultCopyFontPromise = null;
+  async function resolveCopyImageFontStack() {
+    const rootFont = getComputedStyle(document.documentElement).getPropertyValue('--app-font-family').trim();
+    if (rootFont && rootFont.includes('__xhm_selected_font')) {
+      return rootFont;
+    }
+    if (!defaultCopyFontPromise) {
+      defaultCopyFontPromise = (async () => {
+        try {
+          if (typeof FontFace === 'function' && document.fonts) {
+            const url = '/api/font-file?family=' + encodeURIComponent('汉仪文黑 65W');
+            const face = new FontFace('__xhm_copy_hywenhei65w', `url("${url}")`);
+            await face.load();
+            document.fonts.add(face);
+          }
+        } catch (_) {}
+        return '"__xhm_copy_hywenhei65w", "汉仪文黑 65W", "HYWenHei-65W", "汉仪文黑-65W", system-ui, sans-serif';
+      })();
+    }
+    return defaultCopyFontPromise;
+  }
+
   function initProcessToggle() {
     const copyBtn = document.getElementById('copyProcessBtn');
+    const copyImgBtn = document.getElementById('copyImageBtn');
     if (!copyBtn) return;
 
     let isCopied = false;
+    let isImgCopied = false;
     const originalHTML = copyBtn.innerHTML;
+    const originalImgHTML = copyImgBtn ? copyImgBtn.innerHTML : '';
+
+    if (copyImgBtn) {
+      copyImgBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (isImgCopied) {
+          copyImgBtn.innerHTML = originalImgHTML;
+          copyImgBtn.style.background = '';
+          copyImgBtn.style.color = '';
+          isImgCopied = false;
+          return;
+        }
+        const r = window._lastDamageResult;
+        if (!r || typeof window.html2canvas !== 'function') return;
+
+        const lines = buildCopyImageSteps(r);
+        const atkPet = state.atkPet;
+        const defPet = state.defPet;
+        const atkAvatar = atkPet?.image ? `assets/monster/images/${atkPet.image}` : '';
+        const defAvatar = defPet?.image ? `assets/monster/images/${defPet.image}` : '';
+        const atkStatKey = state.skillType === 'magic_attack' ? 'magic_attack' : 'attack';
+        const defStatKey = r.defStatKey || (state.skillType === 'magic_attack' ? 'magic_defense' : 'defense');
+        const defStatLabel = defStatKey === 'defense' ? '物防' : '魔防';
+
+        const atkBoxHtml = buildCopyStatBoxHtml(
+          r.skillTypeName,
+          r.atkStat,
+          state.atkNature?.[atkStatKey] || 0,
+          !!state.atkIV?.[atkStatKey]
+        );
+        const defBoxHtml = buildCopyStatBoxHtml(
+          defStatLabel,
+          r.defBaseStat,
+          state.defNature?.[defStatKey] || 0,
+          !!state.defIV?.[defStatKey]
+        );
+        const hpBoxHtml = buildCopyStatBoxHtml(
+          '生命',
+          r.defHP,
+          state.defNature?.hp || 0,
+          !!state.defIV?.hp
+        );
+
+        const atkSkillSubHtml = buildCopyAtkSkillSubRowHtml(r);
+        const copyFontStack = await resolveCopyImageFontStack();
+        const wrap = document.createElement('div');
+        wrap.className = 'calc-root';
+        wrap.style.cssText = `position:fixed;left:-9999px;top:0;width:max-content;max-width:520px;padding:14px 16px;background:#ffffff;color:#111827;border-radius:12px;border:1px solid #e5e7eb;font-family:${copyFontStack};box-sizing:border-box;`;
+        wrap.innerHTML = `
+          <style>
+            .copy-img-card-scope, .copy-img-card-scope * {
+              font-family: ${copyFontStack} !important;
+            }
+          </style>
+          <div class="copy-img-card-scope">
+            <div style="display:flex;align-items:flex-start;justify-content:center;gap:8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid #e5e7eb;">
+              <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <img src="assets/icons/ui/icon_attacker.png" alt="进攻方" style="width:22px;height:22px;object-fit:contain;">
+                  ${atkAvatar ? `<img src="${atkAvatar}" alt="${r.atkName}" style="width:42px;height:42px;border-radius:10px;border:2px solid var(--border,#e5e7eb);object-fit:cover;background:#f8fafc;">` : ''}
+                  <span style="font-size:15px;font-weight:700;color:#111827;">${r.atkName}</span>
+                </div>
+                ${atkBoxHtml}
+                ${atkSkillSubHtml}
+              </div>
+              <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <img src="assets/icons/ui/icon_defender.png" alt="防守方" style="width:22px;height:22px;object-fit:contain;">
+                  ${defAvatar ? `<img src="${defAvatar}" alt="${r.defName}" style="width:42px;height:42px;border-radius:10px;border:2px solid var(--border,#e5e7eb);object-fit:cover;background:#f8fafc;">` : ''}
+                  <span style="font-size:15px;font-weight:700;color:#111827;">${r.defName}</span>
+                </div>
+                ${defBoxHtml}
+                ${hpBoxHtml}
+              </div>
+            </div>
+            <div style="font-size:13px;line-height:1.7;color:#111827;text-align:center;">
+              ${lines.map(l => `<div style="margin:4px 0;color:#111827;">${l}</div>`).join('')}
+            </div>
+          </div>
+        `;
+        document.body.appendChild(wrap);
+        try {
+          const canvas = await window.html2canvas(wrap, {
+            backgroundColor: '#ffffff',
+            scale: 2,
+            useCORS: true,
+            logging: false
+          });
+          const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+          if (blob && navigator.clipboard && typeof window.ClipboardItem === 'function') {
+            await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+            isImgCopied = true;
+            copyImgBtn.innerHTML = '<img src="assets/icons/ui/icon_copy.png" alt="截图" class="button-icon"> ✓ 已截图';
+            copyImgBtn.style.background = '#4caf50';
+            copyImgBtn.style.color = '#fff';
+          }
+        } catch (err) {
+          console.error('复制图片失败:', err);
+        } finally {
+          wrap.remove();
+        }
+      });
+    }
     copyBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (isCopied) {
@@ -2035,6 +2525,12 @@ const DamagePage = (function () {
         copyBtn.style.background = '';
         copyBtn.style.color = '';
         isCopied = false;
+      }
+      if (isImgCopied && copyImgBtn && !copyImgBtn.contains(e.target)) {
+        copyImgBtn.innerHTML = originalImgHTML;
+        copyImgBtn.style.background = '';
+        copyImgBtn.style.color = '';
+        isImgCopied = false;
       }
     };
     document.addEventListener('click', copyOutsideClick);
@@ -2350,8 +2846,51 @@ const DamagePage = (function () {
     }
   }
   if (typeof window !== 'undefined') window.addEventListener?.('petdefaultsreset', reloadPersonalDefaults);
+  function setMatchupPets(atkId, defId) {
+    if (isBattleSimulation()) endBattleSimulation();
+    const atkPet = atkId ? RKData.getMonsterById(Number(atkId)) : null;
+    const defPet = defId ? RKData.getMonsterById(Number(defId)) : null;
+    if (atkPet) {
+      const cfg = petConfiguration(atkPet.id);
+      state.atkPet = atkPet; state.atkNature = cfg.nature; state.atkIV = cfg.iv;
+      selectionTeams.attacker = null;
+      if (isNoSkillMemoryPet(atkPet)) {
+        noMemorySkillSimulation = {};
+        noMemoryLevels.attacker.delete(atkPet.id);
+      }
+      if (isFireGiant(atkPet)) {
+        fireGiantStacks.attacker = getFireGiantTraitParams(atkPet).defaultStacks;
+      }
+      appliedFireGiantAtkBonus = 0;
+      applySkillMemory(atkPet.id);
+      syncFireGiantTraitEffects();
+      applyTraitPowerDefaults(true);
+    }
+    if (defPet) {
+      const cfg = petConfiguration(defPet.id);
+      state.defPet = defPet; state.defNature = cfg.nature; state.defIV = cfg.iv;
+      selectionTeams.defender = null;
+      if (isNoSkillMemoryPet(defPet)) {
+        noMemoryLevels.defender.delete(defPet.id);
+      }
+      if (isFireGiant(defPet)) {
+        fireGiantStacks.defender = getFireGiantTraitParams(defPet).defaultStacks;
+      }
+      syncFireGiantTraitEffects();
+    }
+    initialized = true;
+    saveSelection({
+      ...(atkPet ? { attacker: atkPet.id, attackerTeam: null } : {}),
+      ...(defPet ? { defender: defPet.id, defenderTeam: null } : {})
+    });
+    if (document.querySelector('.attacker-card') && document.getElementById('basePower')) {
+      restoreFromState();
+      renderBattleSnapshotPanel();
+    }
+  }
+
   // Preserve the established public/test instrumentation anchor.
   Object.assign(CalcEngine, { effectiveLevel, levelRecord, setLevelPreference, stepLevelPreference, LEVEL_STEPS, levelSteps, setWolfMode, sideLevelConfig,
-    applyBattlePet, setBattleValue, endBattleSimulation, isBattleSimulation, battleStat, renderBattleSnapshotPanel });
-  return { render, onLeave, getState: () => state, CalcEngine };
+    applyBattlePet, setBattleValue, endBattleSimulation, isBattleSimulation, battleStat, renderBattleSnapshotPanel, setMatchupPets });
+  return { render, onLeave, getState: () => state, CalcEngine, setMatchupPets };
 })();

@@ -10,6 +10,7 @@ const PetDexPage = (function () {
     activeSeasons: new Set(),
     sortKey: 'dex_number',
     sortAsc: true,
+    dexColMode: 'dex', // 'dex' = 图鉴编号, 'rank' = 连续序号
     selectedRow: null,
     highlightedRow: null
   };
@@ -219,13 +220,22 @@ const PetDexPage = (function () {
       renderTable();
     });
 
-    // 排序：左键降序，右键升序，再次点击同一方向恢复默认
+    // 排序：编号列左键=图鉴编号(正序/倒序交替)，右键=连续序号(正序/倒序交替)；其他列左键降序，右键升序
     document.querySelectorAll('#pet-table th[data-sort]').forEach(th => {
       th.addEventListener('click', e => {
         const key = th.dataset.sort;
-        if (state.sortKey === key && !state.sortAsc) {
+        if (key === 'dex_number') {
+          if (state.sortKey === 'dex_number' && state.dexColMode === 'dex') {
+            state.sortAsc = !state.sortAsc;
+          } else {
+            state.sortKey = 'dex_number';
+            state.dexColMode = 'dex';
+            state.sortAsc = true;
+          }
+        } else if (state.sortKey === key && !state.sortAsc) {
           // 当前已是该列降序 → 恢复默认
           state.sortKey = 'dex_number';
+          state.dexColMode = 'dex';
           state.sortAsc = true;
         } else {
           state.sortKey = key;
@@ -237,9 +247,18 @@ const PetDexPage = (function () {
       th.addEventListener('contextmenu', e => {
         e.preventDefault();
         const key = th.dataset.sort;
-        if (state.sortKey === key && state.sortAsc && key !== 'dex_number') {
+        if (key === 'dex_number') {
+          if (state.sortKey === 'dex_number' && state.dexColMode === 'rank') {
+            state.sortAsc = !state.sortAsc;
+          } else {
+            state.sortKey = 'dex_number';
+            state.dexColMode = 'rank';
+            state.sortAsc = true;
+          }
+        } else if (state.sortKey === key && state.sortAsc) {
           // 当前已是该列升序 → 恢复默认
           state.sortKey = 'dex_number';
+          state.dexColMode = 'dex';
           state.sortAsc = true;
         } else {
           state.sortKey = key;
@@ -256,7 +275,7 @@ const PetDexPage = (function () {
   }
 
   function updateSortHeaders() {
-    const isDexNumberSort = state.sortKey === 'dex_number';
+    const isDexNumberSort = state.sortKey === 'dex_number' && state.dexColMode !== 'rank';
     document.querySelectorAll('#pet-table th[data-sort]').forEach(th => {
       th.classList.remove('sort-asc', 'sort-desc');
       th.setAttribute('aria-sort', th.dataset.sort === state.sortKey ? (state.sortAsc ? 'ascending' : 'descending') : 'none');
@@ -350,7 +369,7 @@ const PetDexPage = (function () {
 
   // Compare the actual presentation inputs, not monster object identity: source
   // editors can mutate in place and the dream-speed projection makes fresh copies.
-  function updateRow(m, idx, view) {
+  function updateRow(m, idx, view, totalCount = 0) {
     const id = String(m.id);
     let entry = view.rows.get(id);
     if (!entry) {
@@ -363,8 +382,16 @@ const PetDexPage = (function () {
     const { row, cells } = entry;
     const rowClass = m.form_category === '变体形态' ? 'form-variant-row' : '';
     if (row.className !== rowClass) row.className = rowClass;
-    const dexNum = state.sortKey === 'dex_number'
-      ? String(m.dex_number || m.id).padStart(3, '0') : String(idx + 1);
+    let dexNum;
+    if (state.sortKey === 'dex_number') {
+      if (state.dexColMode === 'rank') {
+        dexNum = state.sortAsc ? String(idx + 1) : String(Math.max(1, totalCount - idx));
+      } else {
+        dexNum = String(m.dex_number || m.id).padStart(3, '0');
+      }
+    } else {
+      dexNum = String(idx + 1);
+    }
     if (cells[0].textContent !== dexNum) cells[0].textContent = dexNum;
 
     const hasVariants = m.form_category === '主形态' && getFormVariants(m).length > 0;
@@ -453,7 +480,7 @@ const PetDexPage = (function () {
     // variants under their visible owner. A filtered-out owner is never reinserted.
     const rankById = new Map(list.map((m, idx) => [m.id, idx]));
     const grouped = PetDexFamily.groupVisible(list, formGroupIndex);
-    reconcileRows(view.tbody, grouped.map(m => updateRow(m, rankById.get(m.id), view)));
+    reconcileRows(view.tbody, grouped.map(m => updateRow(m, rankById.get(m.id), view, list.length)));
   }
 
   /** 统计条颜色 */
@@ -655,7 +682,8 @@ const PetDexPage = (function () {
     // 使用 SkillPicker 公共模块生成筛选栏和技能列表
     const filterBarHtml = skills.length ? CommonUI.SkillPicker.renderFilterBar(skills) : '';
     const skillsHtml = CommonUI.SkillPicker.renderSkillList(skills, allMoves, {
-      showMoveLink: true
+      showMoveLink: true,
+      monsterId: m.id
     });
 
     CommonUI.destroyWithin(body);

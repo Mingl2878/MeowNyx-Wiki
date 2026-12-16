@@ -307,6 +307,8 @@ func (rt *catalogRuntime) handleManual(w http.ResponseWriter, r *http.Request, k
 		handleAddMonsterFiles(response, copyRequest, monsterPath, wikiPath, movePath)
 	case "add-move":
 		handleAddMoveFiles(response, copyRequest, movePath)
+	case "edit-move":
+		handleEditMoveFiles(response, copyRequest, movePath)
 	default:
 		configError(w, 400, errors.New("未知编辑操作"))
 		return

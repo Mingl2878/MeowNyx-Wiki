@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([switch]$CheckOnly, [switch]$Candidate)
 $Candidate = $Candidate -or $env:RELEASE_CANDIDATE -eq '1'
-$suffix = if ($Candidate) { '-Candidate-20261105' } else { '' }
+$suffix = ''
 $licenseStatus = if ($Candidate) { 'pending-confirmation-technical-candidate-only' } else { 'release-gate-passed-not-legal-advice' }
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -62,7 +62,7 @@ try {
     if ($dist -ne (Join-Path $root 'dist') -or $dist -eq $root) { throw 'Unsafe dist target' }
     if (Test-Path -LiteralPath $dist) { Assert-PlainPath $dist }
     $version = (Get-Content -LiteralPath (Join-Path $root 'version.txt') -Raw -Encoding UTF8).Trim()
-    if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Invalid version.txt' }
+    if ($version -notmatch '^(\d+\.\d+(\.\d+)?|S\d+v\d+(\.\d+)?)$') { throw 'Invalid version.txt' }
     $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -Last 1
     if (-not $iscc) { throw 'Inno Setup 6 ISCC.exe is missing; both release artifacts are required. No installer will be downloaded.' }
     Get-Command go -ErrorAction Stop | Out-Null
@@ -180,7 +180,7 @@ try {
     $expected[$exe.Name] = [ordered]@{ file=$exe.Name; bytes=$exe.Length; sha256=(Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     Assert-SameInventory (Get-Inventory $app) $expected 'Staged app'
     Write-Host '[3/4] Create and verify complete portable ZIP'
-    $zipPath = Join-Path $dist "小黑猫Wiki-v$version-Portable$suffix.zip"
+    $zipPath = Join-Path $dist "小黑猫wiki_$version$suffix.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($app, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
     $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
     $zipInventory = @{}
@@ -198,7 +198,7 @@ try {
     Assert-SameInventory $zipInventory $expected 'Portable ZIP'
     Write-Host '[4/4] Compile Inno Setup (do not run the installer)'
     Push-Location $root
-    $setupBase="小黑猫Wiki-Setup-v$version$suffix"
+    $setupBase="小黑猫wiki_$version$suffix"
     try { & $iscc "/F$setupBase" (Join-Path $root 'installer.iss'); if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" } } finally { Pop-Location }
     $setupPath=Join-Path $dist "$setupBase.exe"
     $artifacts=@(foreach ($path in @($zipPath,$setupPath,$exe.FullName)) {

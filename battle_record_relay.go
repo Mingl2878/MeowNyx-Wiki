@@ -148,9 +148,33 @@ func (s *BattleService) stopRelayLocked() BattleRelayStatus {
 	s.relayMu.Lock()
 	s.relayCancel = nil
 	s.relayDone = nil
+	s.relayAssembler = nil
 	s.relay.State = "stopped"
 	s.relayMu.Unlock()
 	return s.RelayStatus()
+}
+
+// LiveSnapshot returns an isolated snapshot of the currently active relay battle
+// with local catalog MonsterID and SkillID mappings applied when available.
+func (s *BattleService) LiveSnapshot() *BattleRecord {
+	s.relayMu.Lock()
+	assembler := s.relayAssembler
+	s.relayMu.Unlock()
+	if assembler == nil {
+		return nil
+	}
+	rec, ok := assembler.CurrentSnapshot()
+	if !ok || rec == nil {
+		return nil
+	}
+	if s.catalogReader != nil {
+		if data, err := s.catalogReader(); err == nil {
+			if identities, err := battleReadIdentityMap(data); err == nil {
+				_ = identities.apply(rec, false)
+			}
+		}
+	}
+	return rec
 }
 
 func (s *BattleService) StopRelay() BattleRelayStatus {
@@ -273,6 +297,9 @@ func (s *BattleService) runBattleRelay(ctx context.Context, u *url.URL, done cha
 	// Exactly one bounded assembly state belongs to this explicitly opened
 	// connection. Ending/restarting the connection discards unfinished battles.
 	assembler := NewBattleStreamAssembler()
+	s.relayMu.Lock()
+	s.relayAssembler = assembler
+	s.relayMu.Unlock()
 	consume := func(data []byte) bool {
 		if err := s.importRelayFrame(ctx, assembler, data); err != nil {
 			if ctx.Err() == nil {

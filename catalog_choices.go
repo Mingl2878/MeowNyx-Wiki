@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"time"
 
 	"xhmwiki/internal/catalog"
 	"xhmwiki/internal/catalogstore"
@@ -192,6 +193,33 @@ func choiceLearnset(c *catalog.Catalog, id int) *catalog.Learnset {
 	}
 	return nil
 }
+func effectiveLearnedSkillSet(c *catalog.Catalog, ls *catalog.Learnset) map[int]bool {
+	out := map[int]bool{}
+	seen := map[int]bool{}
+	cur := ls
+	for cur != nil && !seen[cur.MonsterID] {
+		seen[cur.MonsterID] = true
+		if cur.Mode == "inherit" && cur.FromID > 0 {
+			cur = choiceLearnset(c, cur.FromID)
+			continue
+		}
+		for _, sk := range cur.Skills {
+			out[sk.SkillID] = true
+		}
+		break
+	}
+	return out
+}
+func hasNewLearnedSkills(localCat *catalog.Catalog, a *catalog.Learnset, sourceCat *catalog.Catalog, b *catalog.Learnset) bool {
+	localSet := effectiveLearnedSkillSet(localCat, a)
+	sourceSet := effectiveLearnedSkillSet(sourceCat, b)
+	for sid := range sourceSet {
+		if !localSet[sid] {
+			return true
+		}
+	}
+	return false
+}
 func choiceTrait(c *catalog.Catalog, id string) *catalog.Trait {
 	for i := range c.Traits {
 		if c.Traits[i].ID == id {
@@ -202,6 +230,29 @@ func choiceTrait(c *catalog.Catalog, id string) *catalog.Trait {
 }
 func choiceIdentity(m catalog.Monster) string {
 	return m.Name + "|" + m.Form + "|" + strconv.Itoa(m.DexNumber)
+}
+func currentSeasonTag() string {
+	now := time.Now()
+	anchor := time.Date(2026, 7, 16, 4, 0, 0, 0, time.Local)
+	s1 := anchor.AddDate(0, 0, -2*56)
+	if now.Before(s1) {
+		return "S5"
+	}
+	days := int(now.Sub(s1).Hours() / 24)
+	s6Start := 5 * 56
+	s6Len := 10 * 7
+	var num int
+	if days < s6Start {
+		num = days/56 + 1
+	} else if days < s6Start+s6Len {
+		num = 6
+	} else {
+		num = 7 + (days-s6Start-s6Len)/56
+	}
+	if num < 1 {
+		num = 5
+	}
+	return "S" + strconv.Itoa(num)
 }
 
 var monsterIdentityFields = []string{"name", "dex_number", "form", "form_category", "main_form_id", "aliases", "source_ref"}
@@ -233,6 +284,10 @@ func unavailableChoiceField(issue officialdex.Issue) string {
 }
 
 func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*catalogChoicePlan, error) {
+	return buildCatalogChoicePlanWithOptions(before, proposal, false)
+}
+
+func buildCatalogChoicePlanWithOptions(before []byte, proposal *officialdex.Proposal, directDiffOnly bool) (*catalogChoicePlan, error) {
 	local, err := catalog.Parse(before)
 	if err != nil {
 		return nil, err
@@ -250,26 +305,31 @@ func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*cat
 		return nil, err
 	}
 	unavailable := map[string]bool{}
-	for _, issue := range proposal.Issues {
-		if issue.ID <= 0 {
-			continue
-		}
-		entity := issue.Entity
-		if entity == "move" {
-			entity = "skill"
-		}
-		if entity == "wiki" {
-			entity = "monster"
-		}
-		if field := unavailableChoiceField(issue); field != "" {
-			unavailable[catalogCandidateKey(entity, issue.ID, field)] = true
+	if !directDiffOnly {
+		for _, issue := range proposal.Issues {
+			if issue.ID <= 0 {
+				continue
+			}
+			entity := issue.Entity
+			if entity == "move" {
+				entity = "skill"
+			}
+			if entity == "wiki" {
+				entity = "monster"
+			}
+			if field := unavailableChoiceField(issue); field != "" {
+				unavailable[catalogCandidateKey(entity, issue.ID, field)] = true
+			}
 		}
 	}
 	add := func(entity string, id int, name, field, kind string, a, b any, apply func(*catalog.Catalog) error) {
+		if directDiffOnly && entity == "monster" && (field == "identity" || field == "evolution" || field == "leader_form" || field == "evolution_stage") && kind == "update" {
+			return
+		}
 		key := catalogCandidateKey(entity, id, field)
 		available := !unavailable[key]
 		if choiceEqual(a, b) && available {
-			if !p.sourceChanged(entity, id, field) {
+			if directDiffOnly || !p.sourceChanged(entity, id, field) {
 				return
 			}
 			// A real source revision can be hidden by Build's conservative merge
@@ -291,6 +351,9 @@ func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*cat
 		id := next.ID
 		old := choiceMonster(local, id)
 		if old == nil {
+			if directDiffOnly && next.Season == "" {
+				next.Season = currentSeasonTag()
+			}
 			learning := choiceLearnset(source, id)
 			trait := choiceTrait(source, next.TraitID)
 			if learning == nil || trait == nil {
@@ -335,6 +398,9 @@ func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*cat
 		oldTrait, newTrait := choiceTrait(local, old.TraitID), choiceTrait(source, next.TraitID)
 		// The local trait-note extraction travels with the trait, not with unrelated stats.
 		oldNotes, newNotes := choiceTraitNotes(old), choiceTraitNotes(&next)
+		if directDiffOnly && oldTrait != nil && newTrait != nil && oldTrait.Name == newTrait.Name && oldTrait.Description == newTrait.Description && bytes.Equal(oldNotes, newNotes) {
+			newTrait = oldTrait
+		}
 		av, bv := map[string]any{"trait": oldTrait, "notes": oldNotes}, map[string]any{"trait": newTrait, "notes": newNotes}
 		add("monster", id, old.Name, "trait", "update", av, bv, func(c *catalog.Catalog) error {
 			if newTrait == nil {
@@ -351,32 +417,37 @@ func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*cat
 		if a == nil || b == nil {
 			return nil, errors.New("精灵缺少学习面")
 		}
-		add("monster", id, old.Name, "learning", "update", choiceFields(a, learningChoiceFields), choiceFields(b, learningChoiceFields), func(c *catalog.Catalog) error {
-			// Preserve unknown canonical metadata; replace only the chosen learning face
-			// and its legacy row patches (indexes are meaningful only for this face).
-			target := choiceLearnset(c, id)
-			target.Mode = b.Mode
-			target.FromID = b.FromID
-			target.Skills = b.Skills
-			target.SourceRef = b.SourceRef
-			for _, key := range []string{"legacy_skills", "legacy_skill_omit"} {
-				if target.Extensions == nil {
-					target.Extensions = catalog.Extensions{}
+		if !directDiffOnly || hasNewLearnedSkills(local, a, source, b) {
+			add("monster", id, old.Name, "learning", "update", choiceFields(a, learningChoiceFields), choiceFields(b, learningChoiceFields), func(c *catalog.Catalog) error {
+				// Preserve unknown canonical metadata; replace only the chosen learning face
+				// and its legacy row patches (indexes are meaningful only for this face).
+				target := choiceLearnset(c, id)
+				target.Mode = b.Mode
+				target.FromID = b.FromID
+				target.Skills = b.Skills
+				target.SourceRef = b.SourceRef
+				for _, key := range []string{"legacy_skills", "legacy_skill_omit"} {
+					if target.Extensions == nil {
+						target.Extensions = catalog.Extensions{}
+					}
+					if raw, ok := b.Extensions[key]; ok {
+						target.Extensions[key] = raw
+					} else {
+						delete(target.Extensions, key)
+					}
 				}
-				if raw, ok := b.Extensions[key]; ok {
-					target.Extensions[key] = raw
-				} else {
-					delete(target.Extensions, key)
-				}
-			}
-			return nil
-		})
+				return nil
+			})
+		}
 	}
 	for _, next := range source.Skills {
 		next := next
 		id := next.ID
 		old := choiceSkill(local, id)
 		if old == nil {
+			if directDiffOnly && next.Season == "" {
+				next.Season = currentSeasonTag()
+			}
 			add("skill", id, next.Name, "entity", "add", nil, next, func(c *catalog.Catalog) error {
 				if choiceSkill(c, id) != nil {
 					return errors.New("新增技能ID已占用")
@@ -399,6 +470,9 @@ func buildCatalogChoicePlan(before []byte, proposal *officialdex.Proposal) (*cat
 		}{{"identity", []string{"name", "source_ref"}}, {"description", []string{"description"}}, {"type_id", []string{"type_id"}}, {"category", []string{"category"}}, {"energy_cost", []string{"energy_cost"}}, {"power", []string{"power"}}, {"season", []string{"season"}}}
 		for _, group := range groups {
 			group := group
+			if directDiffOnly && group.field == "identity" {
+				continue
+			}
 			a, b := choiceFields(old, group.keys), choiceFields(next, group.keys)
 			var av, bv any = a, b
 			if len(group.keys) == 1 {

@@ -7,6 +7,12 @@
   'use strict';
 
   const LIMITS = Object.freeze({ minYear: 1900, maxYear: 9999, maxSeasons: 53000, seasonDays: 56, weekDays: 7, weeks: 8 });
+  const S6_WEEKS = 10;
+  const seasonWeeks = season => season === 6 ? S6_WEEKS : LIMITS.weeks;
+  const seasonStartDayOffset = season => {
+    const base = (season - 1) * LIMITS.seasonDays;
+    return season > 6 ? base + (S6_WEEKS - LIMITS.weeks) * LIMITS.weekDays : base;
+  };
   const ANCHOR = Object.freeze({ number: 3, year: 2026, month: 6, day: 16, hour: 4 });
   const NAMES = Object.freeze({ 3: '铅字幻梦', 4: '月涌狂想', 5: '圣龙宝藏' });
   const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
@@ -29,22 +35,35 @@
 
   function boundary(season, weekOffset) {
     const date = new Date(ANCHOR.year, ANCHOR.month, ANCHOR.day, ANCHOR.hour, 0, 0, 0);
-    date.setDate(date.getDate() + (season - ANCHOR.number) * LIMITS.seasonDays + weekOffset * LIMITS.weekDays);
+    const dayOffset = seasonStartDayOffset(season) - seasonStartDayOffset(ANCHOR.number);
+    date.setDate(date.getDate() + dayOffset + weekOffset * LIMITS.weekDays);
     date.setHours(ANCHOR.hour, 0, 0, 0);
     return usable(date) && date.getHours() === ANCHOR.hour ? date : null;
   }
 
   function period(season, week) {
-    if (!integer(season, 1, LIMITS.maxSeasons) || (week !== undefined && !integer(week, 1, LIMITS.weeks))) return null;
+    const maxWeeks = seasonWeeks(season);
+    if (!integer(season, 1, LIMITS.maxSeasons) || (week !== undefined && !integer(week, 1, maxWeeks))) return null;
     const start = boundary(season, week === undefined ? 0 : week - 1);
-    const end = boundary(season, week === undefined ? LIMITS.weeks : week);
+    const end = boundary(season, week === undefined ? maxWeeks : week);
     return start && end ? { start, end } : null;
   }
 
   function seasonNumber(date) {
     // A civil boundary day still belongs to the previous season before 04:00.
     const day = civilDay(date) - (date.getHours() < ANCHOR.hour ? 1 : 0);
-    const number = Math.floor((day - S1_DAY) / LIMITS.seasonDays) + 1;
+    const elapsed = day - S1_DAY;
+    if (elapsed < 0) return null;
+    const s6Start = 5 * LIMITS.seasonDays;
+    const s6Len = S6_WEEKS * LIMITS.weekDays;
+    let number;
+    if (elapsed < s6Start) {
+      number = Math.floor(elapsed / LIMITS.seasonDays) + 1;
+    } else if (elapsed < s6Start + s6Len) {
+      number = 6;
+    } else {
+      number = 7 + Math.floor((elapsed - s6Start - s6Len) / LIMITS.seasonDays);
+    }
     if (!integer(number, 1, LIMITS.maxSeasons)) return null;
     const span = period(number);
     return span && date >= span.start && date < span.end ? number : null;
@@ -65,7 +84,8 @@
       const span = period(number);
       if (!span) return [];
       const weeks = [];
-      for (let week = 1; week <= LIMITS.weeks; week++) {
+      const totalWeeks = seasonWeeks(number);
+      for (let week = 1; week <= totalWeeks; week++) {
         const range = period(number, week);
         if (!range) return [];
         weeks.push({

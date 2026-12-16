@@ -53,6 +53,7 @@ type BattleService struct {
 	relay          BattleRelayStatus
 	relayCancel    context.CancelFunc
 	relayDone      chan struct{}
+	relayAssembler *BattleStreamAssembler
 	scanMu         sync.Mutex         // one explicitly requested archive scan at a time
 	scanCancel     context.CancelFunc // guarded by mu; Close cancels and joins scans
 	scanDone       chan struct{}

@@ -5,7 +5,7 @@
   if (global.document) global.GameGlossary = api;
 })(typeof window !== 'undefined' ? window : globalThis, function (global) {
   'use strict';
-  const CATEGORIES = Object.freeze(['状态', '印记', '战斗动作', '战斗规则', '天气', '其他']);
+  const CATEGORIES = Object.freeze(['状态', '印记', '战斗动作', '战斗规则', '天气', '物攻', '魔攻', '其他']);
   // Deliberately NOT whole cards, headings, names, table cells, or editor fields.
   const DESCRIPTION_SELECTORS = Object.freeze([
     '.detail-skill-desc', '.move-detail-skill-desc', '.refraction-effect-desc',

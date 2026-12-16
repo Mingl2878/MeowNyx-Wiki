@@ -831,3 +831,82 @@ func TestCatalogUpdateIntegrationUnavailableRuntimeAndDataGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogUpdateIntegrationLocalRocoBinAndTables(t *testing.T) {
+	fx := catalogTestNew(t, 1, true, nil)
+	before := fx.rt.store.Current()
+
+	localDir := t.TempDir()
+	writeTable := func(name string, v any) {
+		if e := os.WriteFile(filepath.Join(localDir, name), catalogTestJSON(t, v), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	writeTable("PETBASE_CONF.json", []any{
+		catalogTestObject{
+			"id":                  1001,
+			"name":                "测试精灵1",
+			"form":                "",
+			"legal_petbase":       1,
+			"stage":               3,
+			"unit_type":           []int{2},
+			"pictorial_book_id":   1,
+			"level_skill_conf_id": 1001,
+			"hp_max_race":         135,
+			"phy_attack_race":     110,
+			"spe_attack_race":     90,
+			"phy_defence_race":    95,
+			"spe_defence_race":    90,
+			"speed_race":          105,
+		},
+	})
+	writeTable("SKILL_CONF.json", []any{
+		catalogTestObject{
+			"id":             2001,
+			"name":           "冲撞",
+			"desc":           "本地技能说明",
+			"Skill_Type":     1,
+			"damage_type":    2,
+			"skill_dam_type": 2,
+			"energy_cost":    []int{1},
+			"dam_para":       []int{80},
+		},
+	})
+	writeTable("LEVEL_SKILL_CONF.json", []any{
+		catalogTestObject{
+			"id":    1001,
+			"level": []any{catalogTestObject{"param": 2001}},
+		},
+	})
+
+	infoW := httptest.NewRecorder()
+	fx.rt.handleUpdate(infoW, catalogTestRequest(http.MethodGet, "/api/catalog/update/local-info", nil))
+	if infoW.Code != 200 {
+		t.Fatalf("local-info failed: %d %s", infoW.Code, infoW.Body.String())
+	}
+
+	w := catalogTestUpdate(t, fx.rt, "check-local", catalogTestObject{"local_path": localDir, "aes_key": ""})
+	if w.Code != 200 {
+		t.Fatalf("check-local failed: %d %s", w.Code, w.Body.String())
+	}
+	catalogTestWait(t, fx.rt.update)
+	s := catalogTestStatus(t, fx.rt)
+	if s.State != "preview" || !s.CanApply || len(s.Candidates) == 0 {
+		t.Fatalf("unexpected local preview status: %+v", s)
+	}
+	applied := catalogTestApply(t, fx, s)
+	if applied.State != "applied" || applied.Error != "" {
+		t.Fatalf("local apply failed: %+v", applied)
+	}
+	after := fx.rt.store.Current()
+	if after.Revision == before.Revision {
+		t.Fatal("local apply did not advance revision")
+	}
+	parsed, err := catalog.Parse(after.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Monsters[0].Stats.HP != 135 || *parsed.Skills[0].Power != 80 {
+		t.Fatalf("local table changes not committed: %+v %+v", parsed.Monsters[0].Stats, parsed.Skills[0])
+	}
+}

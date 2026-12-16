@@ -3,7 +3,76 @@
  * 速度档位表（基础速度 → 各加成下实际速度）
  */
 const SpeedPage = (function () {
-  let tierState = { iv: true, nature: true, fixed: 0, percent: 0, search: '', searchDisplay: '', searchPetId: null, selectedCol: null, negNature: false, showMonsters: true, selectedSpeed: null, selectedLevel: 60, selectedRowKey: null, mingSpeedLevel: 99, formOverrides: {} };
+  let tierState = { iv: true, nature: true, fixed: 0, percent: 0, search: '', searchDisplay: '', searchPetId: null, selectedCol: null, negNature: false, showMonsters: true, selectedSpeed: null, selectedLevel: 60, selectedRowKey: null, mingSpeedLevel: 99, abuSpeedLevel: 99, fireGiantStacks: 10, bee174Stacks: 5, bee175Stacks: 5, formOverrides: {} };
+
+  function getFireGiantTraitMeta() {
+    let spdPerStack = 10, maxStacks = 10;
+    try {
+      const m = typeof RKData !== 'undefined' && typeof RKData.getMonsterById === 'function' ? RKData.getMonsterById(547) : null;
+      const desc = String(m?.trait?.localized?.zh?.description || '');
+      const sm = desc.match(/速度\s*[+＋]\s*(\d+)/);
+      if (sm) spdPerStack = parseInt(sm[1], 10) || 10;
+      const mm = desc.match(/最多触发\s*(\d+)\s*次/);
+      if (mm) maxStacks = parseInt(mm[1], 10) || 10;
+    } catch (_) {}
+    return { spdPerStack, maxStacks };
+  }
+
+  function getBeeQueenTraitMeta(petId) {
+    let spdPctPerStack = petId === 175 ? 15 : 10, maxStacks = 8;
+    try {
+      const m = typeof RKData !== 'undefined' && typeof RKData.getMonsterById === 'function' ? RKData.getMonsterById(petId) : null;
+      const desc = String(m?.trait?.localized?.zh?.description || '');
+      const pm = desc.match(/攻防速\s*[+＋]\s*(\d+)\s*%/);
+      if (pm) spdPctPerStack = parseInt(pm[1], 10) || spdPctPerStack;
+    } catch (_) {}
+    return { spdPctPerStack, maxStacks };
+  }
+
+  function getMoveSpeedBonus(moveName, fallbackVal) {
+    try {
+      const moves = typeof RKData !== 'undefined' && typeof RKData.getMoves === 'function' ? RKData.getMoves() : [];
+      const mv = moves.find(m => RKData.getMoveName(m) === moveName);
+      if (mv) {
+        const desc = String(RKData.getMoveDesc(mv) || '');
+        const match = desc.match(/速度[^+\-\d]*([+-]?\d+)/);
+        if (match) {
+          const n = parseInt(match[1], 10);
+          if (Number.isFinite(n) && n !== 0) return Math.abs(n);
+        }
+      }
+    } catch (_) {}
+    return fallbackVal;
+  }
+
+  function getQuickFreezeSpeedBonus(fallbackVal = 20) {
+    try {
+      const moves = typeof RKData !== 'undefined' && typeof RKData.getMoves === 'function' ? RKData.getMoves() : [];
+      const mv = moves.find(m => RKData.getMoveName(m) === '速冻');
+      if (mv) {
+        const desc = String(RKData.getMoveDesc(mv) || '');
+        const direct = desc.match(/速度[^+\-\d]*([+-]?\d+)/);
+        if (direct) {
+          const n = Math.abs(parseInt(direct[1], 10));
+          if (Number.isFinite(n) && n > 0) return n;
+        }
+        const layerMatch = desc.match(/(\d+)\s*层/);
+        const layers = layerMatch ? parseInt(layerMatch[1], 10) : 2;
+        let perLayer = 10;
+        const gloss = (typeof window !== 'undefined' && (window.GameGlossary?.entries?.() || window.__GAME_DESCRIPTIONS__)) || [];
+        if (Array.isArray(gloss)) {
+          const entry = gloss.find(g => g && g.name === '减速印记');
+          const gm = entry && String(entry.description || '').match(/速度[^+\-\d]*([+-]?\d+)/);
+          if (gm) {
+            const gn = Math.abs(parseInt(gm[1], 10));
+            if (Number.isFinite(gn) && gn > 0) perLayer = gn;
+          }
+        }
+        if (Number.isFinite(layers) && layers > 0) return layers * perLayer;
+      }
+    } catch (_) {}
+    return fallbackVal;
+  }
 
   /* ===== 搜索习惯持久化（localStorage） ===== */
   const PET_PRIORITY_KEY = 'rk_speed_pet_priority';
@@ -108,14 +177,40 @@ const SpeedPage = (function () {
     return BattleMath.basePower(val, tierState.fixed, tierState.percent);
   }
 
-  // One species-owned speed row, independent of damage levels and personal config.
-  // Its selected level lives only in this page's session state, never on the pet.
+  // Species-owned speed rows (619 冥古龙, 623 超能阿布, 547 火巨人, 174 花魁蜂后, 175 女王蜂), independent of damage levels and personal config.
+  // Their selected levels/stacks live only in this page's session state, never on the pet.
   const MING_SPEED_LEVELS = Object.freeze([1, 9, 19, 29, 39, 49, 59, 69, 79, 89, 99]);
+  const ABU_SPEED_LEVELS = Object.freeze([60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 99]);
+  function isSpecialSpeedSpecies(petId) {
+    return petId === 619 || petId === 623 || petId === 547 || petId === 174 || petId === 175;
+  }
+  function getSpeciesLevelSteps(petId) {
+    return petId === 623 ? ABU_SPEED_LEVELS : MING_SPEED_LEVELS;
+  }
   function getSpeedLevel(pet) {
-    return pet?.id === 619 ? tierState.mingSpeedLevel : RKData.getPetLevel(pet);
+    if (pet?.id === 619) return tierState.mingSpeedLevel;
+    if (pet?.id === 623) return tierState.abuSpeedLevel ?? 99;
+    if (pet?.id === 547 || pet?.id === 174 || pet?.id === 175) return 60;
+    return RKData.getPetLevel(pet);
+  }
+  function calcRowSpeedStat(base, iv, nature, level = 60, rowKey = '') {
+    const raw = calcSpeedStat(base, iv, nature, level);
+    if (rowKey === 'pet:547') {
+      const { spdPerStack } = getFireGiantTraitMeta();
+      return raw + (tierState.fireGiantStacks ?? 10) * spdPerStack;
+    }
+    if (rowKey === 'pet:174') {
+      const { spdPctPerStack } = getBeeQueenTraitMeta(174);
+      return BattleMath.basePower(raw, 0, (tierState.bee174Stacks ?? 5) * spdPctPerStack);
+    }
+    if (rowKey === 'pet:175') {
+      const { spdPctPerStack } = getBeeQueenTraitMeta(175);
+      return BattleMath.basePower(raw, 0, (tierState.bee175Stacks ?? 5) * spdPctPerStack);
+    }
+    return raw;
   }
   function speedRowKey(base, level, petId) {
-    return petId === 619 ? 'pet:619' : `${base}:${level}`;
+    return isSpecialSpeedSpecies(petId) ? `pet:${petId}` : `${base}:${level}`;
   }
   function rowContainsPet(row, pet) {
     return !!pet && row.base === pet.base_spd && row.key === speedRowKey(pet.base_spd, getSpeedLevel(pet), pet.id);
@@ -126,35 +221,92 @@ const SpeedPage = (function () {
     for (const pet of monsters) {
       if (pet.hidden || !pet.base_spd) continue;
       const level = getSpeedLevel(pet), key = speedRowKey(pet.base_spd, level, pet.id);
-      if ((pet.id === 619 || level !== 60) && !rows.some(row => row.key === key)) {
+      if ((isSpecialSpeedSpecies(pet.id) || level !== 60) && !rows.some(row => row.key === key)) {
         rows.push({ base: pet.base_spd, level, key });
       }
     }
-    const mingIndex = rows.findIndex(row => row.key === 'pet:619');
-    const mingRow = mingIndex < 0 ? null : rows.splice(mingIndex, 1)[0];
+    const specialRows = [];
+    for (const spKey of ['pet:623', 'pet:619', 'pet:547', 'pet:174', 'pet:175']) {
+      const idx = rows.findIndex(row => row.key === spKey);
+      if (idx >= 0) specialRows.push(rows.splice(idx, 1)[0]);
+    }
     rows.sort((a, b) => b.base - a.base || b.level - a.level);
-    if (mingRow) {
-      // Fixed display slot between the105 and100 tiers, not a synthetic base stat
-      // or computed-speed sort. Keep its species key and actual selected level.
-      const before100 = rows.findIndex(row => row.base <= 100);
-      rows.splice(before100 < 0 ? rows.length : before100, 0, mingRow);
+    for (const spRow of specialRows) {
+      // Place 70·Lv99 between 75 and 70, 90·Lv99 between 92 and 90, 49/44/40 after 50 (adaptive to spRow.base)
+      const targetTier = spRow.base;
+      const insertIdx = rows.findIndex(row => row.base <= targetTier);
+      rows.splice(insertIdx < 0 ? rows.length : insertIdx, 0, spRow);
     }
     return rows;
   }
 
-  function stepMingSpeedLevel(direction) {
+  function stepSpeciesSpeedLevel(rowKey, direction, isRightClick = false) {
+    if (rowKey === 'pet:174' || rowKey === 'pet:175') {
+      const petId = rowKey === 'pet:175' ? 175 : 174;
+      const stateKey = rowKey === 'pet:175' ? 'bee175Stacks' : 'bee174Stacks';
+      const { maxStacks } = getBeeQueenTraitMeta(petId);
+      const current = tierState[stateKey] ?? maxStacks;
+      const delta = isRightClick ? 5 : 1;
+      const next = direction < 0 ? Math.max(0, current - delta) : Math.min(maxStacks, current + delta);
+      if (next === current) return;
+      tierState[stateKey] = next;
+      renderTierTable();
+      return;
+    }
+    if (rowKey === 'pet:547') {
+      const { maxStacks } = getFireGiantTraitMeta();
+      const current = tierState.fireGiantStacks ?? maxStacks;
+      const delta = isRightClick ? 5 : 1;
+      const next = direction < 0 ? Math.max(0, current - delta) : Math.min(maxStacks, current + delta);
+      if (next === current) return;
+      tierState.fireGiantStacks = next;
+      renderTierTable();
+      return;
+    }
+    if (rowKey === 'pet:623') {
+      const current = tierState.abuSpeedLevel ?? 99;
+      let next;
+      if (direction < 0) {
+        if (current <= 60) return;
+        if (isRightClick) {
+          next = current === 99 ? 90 : Math.max(60, current - 10);
+        } else {
+          next = current === 99 ? 98 : Math.max(60, current - 2);
+        }
+      } else {
+        if (current >= 99) return;
+        if (isRightClick) {
+          next = Math.min(99, current + 10);
+        } else {
+          next = current >= 98 ? 99 : Math.min(99, current + 2);
+        }
+      }
+      if (next === current) return;
+      tierState.abuSpeedLevel = next;
+      if (tierState.selectedRowKey === rowKey) tierState.selectedLevel = next;
+      renderTierTable();
+      return;
+    }
     const current = tierState.mingSpeedLevel;
     const next = direction < 0 ? MING_SPEED_LEVELS.filter(level => level < current).at(-1)
       : MING_SPEED_LEVELS.find(level => level > current);
     if (next === undefined) return;
     tierState.mingSpeedLevel = next;
-    if (tierState.selectedRowKey === 'pet:619') tierState.selectedLevel = next;
+    if (tierState.selectedRowKey === rowKey) tierState.selectedLevel = next;
     renderTierTable();
+  }
+
+  function stepMingSpeedLevel(direction) {
+    stepSpeciesSpeedLevel('pet:619', direction);
   }
 
   function render(container) {
     onLeave();
     loadPetPriority(); loadFormOverrides();
+    const freezeBonus = getQuickFreezeSpeedBonus(20);
+    const gearBonus = getMoveSpeedBonus('啮合传递', 30);
+    const agiBonus = getMoveSpeedBonus('快速移动', 80);
+    const weakBonus = getMoveSpeedBonus('示弱', 130);
     container.innerHTML = `
       <div class="speed-tier-box speed-responsive scroll-container">
         <div class="speed-tier-controls" style="flex-direction:column; align-items:center; gap:12px;">
@@ -165,13 +317,13 @@ const SpeedPage = (function () {
             <div style="display:flex; align-items:center; gap:4px;">
               <span class="tier-ctrl-label" style="font-size:16px;">固定加成:</span>
               <input type="number" id="tier-fixed" value="0" class="tier-num-input">
-              <button class="tier-quick-btn" data-fixed="-20">-20</button>
+              <button class="tier-quick-btn" data-fixed="-${freezeBonus}" title="速冻 (-${freezeBonus})">-${freezeBonus}</button>
               <button class="tier-quick-btn" data-fixed="0">0</button>
-<button class="tier-quick-btn" data-fixed="20">+20</button>
-<button class="tier-quick-btn" data-fixed="30">+30</button>
+<button class="tier-quick-btn" data-fixed="${freezeBonus}" title="速冻 (+${freezeBonus})">+${freezeBonus}</button>
+<button class="tier-quick-btn" data-fixed="${gearBonus}" title="啮合传递 (+${gearBonus})">+${gearBonus}</button>
 <button class="tier-quick-btn" data-fixed="50">+50</button>
-              <button class="tier-quick-btn" data-fixed="80">+80</button>
-              <button class="tier-quick-btn" data-fixed="130">+130</button>
+              <button class="tier-quick-btn" data-fixed="${agiBonus}" title="快速移动 (+${agiBonus})">+${agiBonus}</button>
+              <button class="tier-quick-btn" data-fixed="${weakBonus}" title="示弱 (+${weakBonus})">+${weakBonus}</button>
             </div>
             <div style="display:flex; align-items:center; gap:4px;">
               <span class="tier-ctrl-label" style="font-size:16px;">百分比:</span>
@@ -186,6 +338,7 @@ const SpeedPage = (function () {
             <button class="tier-quick-btn" id="tier-iv-btn" style="min-width:auto;">+个体</button>
             <button class="tier-quick-btn" id="tier-nature-btn" style="min-width:auto;">+性格</button>
             <button class="tier-quick-btn" id="tier-monsters-btn" style="min-width:auto;">精灵</button>
+            <button class="tier-quick-btn" id="tier-screenshot-btn" style="min-width:auto;">截图</button>
           </div>
         </div>
         <div class="speed-tier-table-wrap">
@@ -224,7 +377,7 @@ const SpeedPage = (function () {
         window.SpeedLeaderDisplay?.recordSearch(pet, RKData.getMonsters());
         renderTierTable();
       },
-      renderItem: CommonUI.monsterRenderItem(m => '速度资质 ' + (m.base_spd || 0) + (m.id === 619 || getSpeedLevel(m) !== 60 ? ' · Lv' + getSpeedLevel(m) : ''))
+      renderItem: CommonUI.monsterRenderItem(m => '速度资质 ' + (m.base_spd || 0) + (m.id === 547 ? ' · ' + (tierState.fireGiantStacks ?? 10) + '层' : m.id === 174 ? ' · ' + (tierState.bee174Stacks ?? 5) + '层' : m.id === 175 ? ' · ' + (tierState.bee175Stacks ?? 5) + '层' : (isSpecialSpeedSpecies(m.id) || getSpeedLevel(m) !== 60 ? ' · Lv' + getSpeedLevel(m) : '')))
     });
     acSearch.input.id = 'tier-search';
     if (tierState.searchDisplay) {
@@ -282,13 +435,24 @@ const SpeedPage = (function () {
       renderTierTable();
     });
 
-    // 快捷按钮
+    // 快捷按钮（固定加成：左键加对应数值，右键减对应数值，负值同理；点 0 则归零）
     document.querySelectorAll('.tier-quick-btn[data-fixed]').forEach(btn => {
       btn.addEventListener('click', function () {
         const val = parseFloat(this.dataset.fixed);
         const input = document.getElementById('tier-fixed');
-        input.value = val;
-        tierState.fixed = val;
+        const nextVal = val === 0 ? 0 : (parseFloat(tierState.fixed) || 0) + val;
+        input.value = nextVal;
+        tierState.fixed = nextVal;
+        renderTierTable();
+      });
+      btn.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const val = parseFloat(this.dataset.fixed);
+        const input = document.getElementById('tier-fixed');
+        const nextVal = val === 0 ? 0 : (parseFloat(tierState.fixed) || 0) - val;
+        input.value = nextVal;
+        tierState.fixed = nextVal;
         renderTierTable();
       });
     });
@@ -354,6 +518,99 @@ const SpeedPage = (function () {
       }
       renderTierTable();
     });
+
+    // 截图按钮（不包含精灵栏；若速度有变化则显示“基础数值+变化数值”）
+    const screenshotBtn = document.getElementById('tier-screenshot-btn');
+    if (screenshotBtn) {
+      let isShotCopied = false;
+      const origShotText = screenshotBtn.textContent;
+      screenshotBtn.addEventListener('click', async function (e) {
+        e.stopPropagation();
+        if (isShotCopied) {
+          this.textContent = origShotText;
+          this.style.background = '';
+          this.style.color = '';
+          isShotCopied = false;
+          return;
+        }
+        const table = document.getElementById('speed-tier-table');
+        if (!table || typeof window.html2canvas !== 'function') return;
+
+        // 构造离屏容器，仅保留数值列（剔除精灵列），并将有速度变化的格子改为“基础数值+变化数值”
+        const shotWrap = document.createElement('div');
+        shotWrap.className = 'speed-tier-box speed-responsive';
+        const bgCard = getComputedStyle(document.documentElement).getPropertyValue('--bg-card').trim() || '#ffffff';
+        const fontStack = getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif';
+        shotWrap.style.cssText = `position:fixed;left:-9999px;top:0;width:max-content;padding:12px;background:${bgCard};font-family:${fontStack};box-sizing:border-box;`;
+
+        const clonedTable = table.cloneNode(true);
+        clonedTable.removeAttribute('id');
+        clonedTable.style.width = 'auto';
+        clonedTable.style.minWidth = '0';
+
+        // 移除精灵列
+        clonedTable.querySelectorAll('col[data-col-key="monsters"], th.th-monsters, td.td-monsters').forEach(el => el.remove());
+        clonedTable.querySelectorAll('col').forEach(col => {
+          col.style.width = '120px';
+        });
+
+        // 将有速度变化的单元格改为显示“基础数值+变化数值”
+        clonedTable.querySelectorAll('td.tier-btn[data-col]').forEach(td => {
+          const diff = Number(td.dataset.bonusDiff || 0);
+          const raw = Number(td.dataset.rawVal || 0);
+          if (diff !== 0 && Number.isFinite(raw)) {
+            const label = td.querySelector('.speed-column-label');
+            if (label) {
+              label.textContent = `${raw}${diff > 0 ? '+' + diff : diff}`;
+            }
+          }
+        });
+
+        // 高亮边框样式直接在克隆行/格上体现
+        const hlRow = clonedTable.querySelector('tr.tier-highlight');
+        if (hlRow) {
+          const selCell = hlRow.querySelector('td.tier-selected');
+          if (selCell) {
+            selCell.style.outline = '2px solid #e53935';
+            selCell.style.outlineOffset = '-2px';
+          } else {
+            hlRow.style.outline = '2px solid #667eea';
+            hlRow.style.outlineOffset = '-2px';
+          }
+        }
+
+        shotWrap.appendChild(clonedTable);
+        document.body.appendChild(shotWrap);
+        try {
+          const canvas = await window.html2canvas(shotWrap, {
+            backgroundColor: bgCard,
+            scale: 2,
+            useCORS: true,
+            logging: false
+          });
+          const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+          if (blob && navigator.clipboard && typeof window.ClipboardItem === 'function') {
+            await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+            isShotCopied = true;
+            this.textContent = '✓ 已截图';
+            this.style.background = '#4caf50';
+            this.style.color = '#fff';
+            setTimeout(() => {
+              if (isShotCopied && this.isConnected) {
+                this.textContent = origShotText;
+                this.style.background = '';
+                this.style.color = '';
+                isShotCopied = false;
+              }
+            }, 2000);
+          }
+        } catch (err) {
+          console.error('速度表截图失败:', err);
+        } finally {
+          shotWrap.remove();
+        }
+      });
+    }
   }
 
   function renderTierTable() {
@@ -367,7 +624,7 @@ const SpeedPage = (function () {
     const visibleIds = window.SpeedLeaderDisplay?.visibleIds(monsters) ?? new Set(monsters.map(m => m.id));
     const preferredIds = window.SpeedLeaderDisplay?.preferredIds?.(monsters) ?? new Set();
     const speedSet = new Set();
-    monsters.forEach(m => { if (m.base_spd && m.id !== 619 && getSpeedLevel(m) === 60) speedSet.add(m.base_spd); });
+    monsters.forEach(m => { if (m.base_spd && !isSpecialSpeedSpecies(m.id) && getSpeedLevel(m) === 60) speedSet.add(m.base_spd); });
     const speeds = [...speedSet]
       .filter(s => s >= 50 && (s % 5 === 0 || s === 92))
       .sort((a, b) => b - a);
@@ -375,7 +632,7 @@ const SpeedPage = (function () {
     // 如果有搜索，找到匹配精灵的速度
     let highlightSpeed = null;
     let highlightMonster = null;
-    let highlightLevel = tierState.selectedRowKey === 'pet:619' ? tierState.mingSpeedLevel : tierState.selectedLevel || 60;
+    let highlightLevel = tierState.selectedRowKey === 'pet:619' ? tierState.mingSpeedLevel : tierState.selectedRowKey === 'pet:623' ? (tierState.abuSpeedLevel ?? 99) : tierState.selectedLevel || 60;
     let highlightRowKey = tierState.selectedRowKey;
     if (tierState.search) {
       const matched = monsters.find(m => m.id === tierState.searchPetId) || monsters.find(m =>
@@ -388,7 +645,7 @@ const SpeedPage = (function () {
         highlightLevel = getSpeedLevel(matched);
         highlightRowKey = speedRowKey(highlightSpeed, highlightLevel, matched.id);
         // 如果搜索到的普通精灵速度不在表格中，临时新增一行
-        if (matched.id !== 619 && highlightLevel === 60 && !speeds.includes(highlightSpeed)) {
+        if (!isSpecialSpeedSpecies(matched.id) && highlightLevel === 60 && !speeds.includes(highlightSpeed)) {
           speeds.push(highlightSpeed);
           speeds.sort((a, b) => b - a);
         }
@@ -421,10 +678,10 @@ const SpeedPage = (function () {
     let highlightVals = null;
     if (highlightSpeed !== null) {
       highlightVals = {
-        negNature: applyBonus(calcSpeedStat(highlightSpeed, false, 2, highlightLevel)),
-        base: applyBonus(calcSpeedStat(highlightSpeed, false, 0, highlightLevel)),
-        iv: applyBonus(calcSpeedStat(highlightSpeed, true, 0, highlightLevel)),
-        ivNature: applyBonus(calcSpeedStat(highlightSpeed, true, 1, highlightLevel))
+        negNature: applyBonus(calcRowSpeedStat(highlightSpeed, false, 2, highlightLevel, highlightRowKey)),
+        base: applyBonus(calcRowSpeedStat(highlightSpeed, false, 0, highlightLevel, highlightRowKey)),
+        iv: applyBonus(calcRowSpeedStat(highlightSpeed, true, 0, highlightLevel, highlightRowKey)),
+        ivNature: applyBonus(calcRowSpeedStat(highlightSpeed, true, 1, highlightLevel, highlightRowKey))
       };
     }
 
@@ -437,15 +694,51 @@ const SpeedPage = (function () {
         if (!tierState.selectedCol) return true;
         return tierState.selectedCol === colKey;
       };
-      const baseVal = showBonus('base') ? applyBonus(calcSpeedStat(base, false, 0, level)) : calcSpeedStat(base, false, 0, level);
-      const ivVal = showBonus('iv') ? applyBonus(calcSpeedStat(base, true, 0, level)) : calcSpeedStat(base, true, 0, level);
-      const ivNatureVal = showBonus('ivNature') ? applyBonus(calcSpeedStat(base, true, 1, level)) : calcSpeedStat(base, true, 1, level);
-      const negNatureVal = showBonus('negNature') ? applyBonus(calcSpeedStat(base, false, 2, level)) : calcSpeedStat(base, false, 2, level);
+      const rawBaseVal = calcRowSpeedStat(base, false, 0, level, key);
+      const rawIvVal = calcRowSpeedStat(base, true, 0, level, key);
+      const rawIvNatureVal = calcRowSpeedStat(base, true, 1, level, key);
+      const rawNegNatureVal = calcRowSpeedStat(base, false, 2, level, key);
+      const baseVal = showBonus('base') ? applyBonus(rawBaseVal) : rawBaseVal;
+      const ivVal = showBonus('iv') ? applyBonus(rawIvVal) : rawIvVal;
+      const ivNatureVal = showBonus('ivNature') ? applyBonus(rawIvNatureVal) : rawIvNatureVal;
+      const negNatureVal = showBonus('negNature') ? applyBonus(rawNegNatureVal) : rawNegNatureVal;
+      const rawByCol = { base: rawBaseVal, iv: rawIvVal, ivNature: rawIvNatureVal, negNature: rawNegNatureVal };
 
       const rowClass = isHighlight ? 'tier-highlight' : '';
-      const isMing = key === 'pet:619';
+      const isSpecialLvRow = key === 'pet:619' || key === 'pet:623' || key === 'pet:547' || key === 'pet:174' || key === 'pet:175';
+      let rowSuffixText = '';
+      let minBound = false, maxBound = false, lvSpeciesName = '冥古龙';
+      if (key === 'pet:174' || key === 'pet:175') {
+        const petId = key === 'pet:175' ? 175 : 174;
+        const stateKey = key === 'pet:175' ? 'bee175Stacks' : 'bee174Stacks';
+        const { maxStacks } = getBeeQueenTraitMeta(petId);
+        const curStacks = tierState[stateKey] ?? maxStacks;
+        rowSuffixText = ` · ${curStacks}层`;
+        minBound = curStacks <= 0;
+        maxBound = curStacks >= maxStacks;
+        lvSpeciesName = key === 'pet:175' ? '女王蜂' : '花魁蜂后';
+      } else if (key === 'pet:547') {
+        const { maxStacks } = getFireGiantTraitMeta();
+        const curStacks = tierState.fireGiantStacks ?? maxStacks;
+        rowSuffixText = ` · ${curStacks}层`;
+        minBound = curStacks <= 0;
+        maxBound = curStacks >= maxStacks;
+        lvSpeciesName = '火巨人';
+      } else if (key === 'pet:623') {
+        rowSuffixText = ` · Lv${level}`;
+        minBound = level <= ABU_SPEED_LEVELS[0];
+        maxBound = level >= ABU_SPEED_LEVELS.at(-1);
+        lvSpeciesName = '阿布';
+      } else if (key === 'pet:619') {
+        rowSuffixText = ` · Lv${level}`;
+        minBound = level <= MING_SPEED_LEVELS[0];
+        maxBound = level >= MING_SPEED_LEVELS.at(-1);
+        lvSpeciesName = '冥古龙';
+      } else if (level !== 60) {
+        rowSuffixText = ` · Lv${level}`;
+      }
       html += `<tr class="${rowClass}" data-level="${level}" data-base-speed="${base}" data-row-key="${key}">`;
-      html += `<td class="td-speed"><span class="speed-column-label${isMing ? ' speed-level-selector' : ''}"><span class="speed-row-label">${base}${isMing || level !== 60 ? ' · Lv' + level : ''}</span>${isMing ? `<span class="speed-level-actions"><button type="button" class="speed-level-step" data-level-step="-1" aria-label="降低冥古龙速度计算等级"${level <= MING_SPEED_LEVELS[0] ? ' disabled' : ''}>&lt;</button><button type="button" class="speed-level-step" data-level-step="1" aria-label="提高冥古龙速度计算等级"${level >= MING_SPEED_LEVELS.at(-1) ? ' disabled' : ''}>&gt;</button></span>` : ''}</span></td>`;
+      html += `<td class="td-speed"><span class="speed-column-label${isSpecialLvRow ? ' speed-level-selector' : ''}"><span class="speed-row-label">${base}${rowSuffixText}</span>${isSpecialLvRow ? `<span class="speed-level-actions"><button type="button" class="speed-level-step" data-level-step="-1" aria-label="降低${lvSpeciesName}速度计算等级"${minBound ? ' disabled' : ''}>&lt;</button><button type="button" class="speed-level-step" data-level-step="1" aria-label="提高${lvSpeciesName}速度计算等级"${maxBound ? ' disabled' : ''}>&gt;</button></span>` : ''}</span></td>`;
 
       // 构建列数据（根据开关动态插入）
       const colOrder = [];
@@ -468,9 +761,9 @@ const SpeedPage = (function () {
               cellClass += ' tier-grayed';
             } else {
               // 右侧列：比较常规值与选中列加成值
-              const curRegular = calcSpeedStat(base,
+              const curRegular = calcRowSpeedStat(base,
                 colKey === 'iv' || colKey === 'ivNature',
-                colKey === 'ivNature' ? 1 : colKey === 'negNature' ? 2 : 0, level);
+                colKey === 'ivNature' ? 1 : colKey === 'negNature' ? 2 : 0, level, key);
               if (curRegular < highlightVals[tierState.selectedCol]) {
                 cellClass += ' tier-grayed';
               } else {
@@ -480,21 +773,23 @@ const SpeedPage = (function () {
           }
         } else if (tierState.selectedCol && highlightVals) {
           // 非高亮行：如果该列被选中且当前值低于高亮行的值，则灰掉
-          const currentVal = calcSpeedStat(base,
+          const currentVal = calcRowSpeedStat(base,
             colKey === 'iv' || colKey === 'ivNature',
-            colKey === 'ivNature' ? 1 : colKey === 'negNature' ? 2 : 0, level);
+            colKey === 'ivNature' ? 1 : colKey === 'negNature' ? 2 : 0, level, key);
           if (currentVal < highlightVals[tierState.selectedCol]) {
             cellClass += ' tier-grayed';
           }
         }
-        html += `<td class="${cellClass.trim()}" data-col="${colKey}" data-speed="${base}" data-level="${level}" role="button" tabindex="0" aria-pressed="${isHighlight && tierState.selectedCol === colKey ? 'true' : 'false'}"><span class="speed-column-label">${val}</span></td>`;
+        const rawCellVal = rawByCol[colKey];
+        const bonusDiff = val - rawCellVal;
+        html += `<td class="${cellClass.trim()}" data-col="${colKey}" data-speed="${base}" data-level="${level}" data-raw-val="${rawCellVal}" data-bonus-diff="${bonusDiff}" role="button" tabindex="0" aria-pressed="${isHighlight && tierState.selectedCol === colKey ? 'true' : 'false'}"><span class="speed-column-label">${val}</span></td>`;
       });
       // 精灵列
       if (tierState.showMonsters) {
         const pets = monsters.filter(m => {
           if (m.hidden || !visibleIds.has(m.id) || !rowContainsPet(row, m)) return false;
           // Advanced forms and confirmed leaders share the ordinary eligible pool.
-          if (level === 60 && !isMing && m.evolution_stage !== '高级形态' &&
+          if (level === 60 && !isSpecialLvRow && m.evolution_stage !== '高级形态' &&
               m.evolution_stage !== '首领形态' && !m.is_leader_form) return false;
           // The shared leader choice is an exact ID, not a same-name form guess.
           // Independent form groups keep their existing override/main-form policy.
@@ -538,7 +833,8 @@ const SpeedPage = (function () {
       const step = e.target.closest('.speed-level-step');
       if (step) {
         e.stopPropagation();
-        if (!step.disabled) stepMingSpeedLevel(Number(step.dataset.levelStep));
+        const rowKey = step.closest('tr')?.dataset?.rowKey || 'pet:619';
+        if (!step.disabled) stepSpeciesSpeedLevel(rowKey, Number(step.dataset.levelStep), false);
         return;
       }
       const avatar = e.target.closest('.speed-tier-avatar[data-pet-id]');
@@ -570,6 +866,15 @@ const SpeedPage = (function () {
         tierState.selectedCol = col;
       }
       renderTierTable();
+    };
+    table.oncontextmenu = e => {
+      const step = e.target.closest('.speed-level-step');
+      if (step) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rowKey = step.closest('tr')?.dataset?.rowKey || 'pet:619';
+        if (!step.disabled) stepSpeciesSpeedLevel(rowKey, Number(step.dataset.levelStep), true);
+      }
     };
     table.onkeydown = e => {
       if (e.target.closest('.speed-level-step')) {

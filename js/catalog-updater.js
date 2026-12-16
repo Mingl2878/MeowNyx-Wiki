@@ -93,24 +93,99 @@
     render(); return pending;
   }
   function refresh() { return run('status'); }
+  function useCustomConfirmModal() {
+    return typeof window !== 'undefined' && root === window && !!view?.page?.isConnected;
+  }
+  function askConfirmModal(message) {
+    if (!useCustomConfirmModal()) return Promise.resolve(!!root.confirm(message));
+    return new Promise(resolve => {
+      const doc = root.document;
+      const overlay = doc.createElement('div');
+      overlay.className = 'cui-popup-overlay';
+      const card = doc.createElement('div');
+      card.className = 'cui-popup-card';
+      const titleNode = doc.createElement('div');
+      titleNode.style.cssText = 'padding:18px 28px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;';
+      titleNode.textContent = '小黑猫提醒您';
+      const body = doc.createElement('div');
+      body.className = 'cui-popup-body';
+      body.textContent = message;
+      const actions = doc.createElement('div');
+      actions.className = 'cui-popup-actions';
+      let settled = false;
+      const finish = ok => {
+        if (settled) return;
+        settled = true;
+        overlay.remove();
+        resolve(ok);
+      };
+      const dismissBtn = doc.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'cui-popup-btn cui-popup-btn-secondary';
+      dismissBtn.textContent = '取消';
+      dismissBtn.addEventListener('click', () => finish(false));
+      const okBtn = doc.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'cui-popup-btn cui-popup-btn-primary';
+      okBtn.textContent = '确定';
+      okBtn.addEventListener('click', () => finish(true));
+      actions.append(dismissBtn, okBtn);
+      card.append(titleNode, body, actions);
+      overlay.append(card);
+      overlay.addEventListener('click', e => { if (e.target === overlay) finish(false); });
+      overlay.addEventListener('contextmenu', e => { e.preventDefault(); finish(false); });
+      doc.body.appendChild(overlay);
+      okBtn.focus({ preventScroll: true });
+    });
+  }
   function check() {
     if (locked()) return Promise.resolve(false);
     // Recover the existing task before starting another check: a lost response
     // may still belong to an active check or an already-committed apply.
     if (transportError) return refresh();
     if (active(state)) return Promise.resolve(false);
-    if (state?.state === 'preview' && !root.confirm('重新检查会丢弃本次选择草稿，继续？')) return Promise.resolve(false);
+    if (state?.state === 'preview') {
+      if (!useCustomConfirmModal()) {
+        if (!root.confirm('重新检查会丢弃本次选择草稿，继续？')) return Promise.resolve(false);
+      } else {
+        return askConfirmModal('重新检查会丢弃本次选择草稿，继续？').then(ok => ok ? run('check', {}) : false);
+      }
+    }
     return run('check', {});
+  }
+  function checkLocal(localPath, aesKey) {
+    if (locked()) return Promise.resolve(false);
+    if (transportError) return refresh();
+    if (active(state)) return Promise.resolve(false);
+    const payload = { local_path: String(localPath ?? '').trim(), aes_key: String(aesKey ?? '').trim() };
+    if (state?.state === 'preview') {
+      if (!useCustomConfirmModal()) {
+        if (!root.confirm('重新检查会丢弃本次选择草稿，继续？')) return Promise.resolve(false);
+      } else {
+        return askConfirmModal('重新检查会丢弃本次选择草稿，继续？').then(ok => ok ? run('check-local', payload) : false);
+      }
+    }
+    return run('check-local', payload);
   }
   function apply() {
     const prompt = state?.source_baseline_active ? '确认所选来源变化并应用？仅勾选长期记忆的项目会影响以后选择；未选项不处理。' : '保存所选策略并应用？未选项目保留本地，页面不会自动刷新。';
-    if (!canApply() || !root.confirm(prompt)) return Promise.resolve(false);
-    return run('apply', { task_id: state.task_id, base_revision: state.base_revision, acknowledge_reviews: reviews().length > 0 && acknowledged, choices: [...draft].map(([key, choice]) => ({ key, choice, ...(state.source_baseline_active ? { acknowledge_only: !permanentDraft.has(key) } : {}) })) });
+    if (!canApply()) return Promise.resolve(false);
+    const doApply = () => run('apply', { task_id: state.task_id, base_revision: state.base_revision, acknowledge_reviews: reviews().length > 0 && acknowledged, choices: [...draft].map(([key, choice]) => ({ key, choice, ...(state.source_baseline_active ? { acknowledge_only: !permanentDraft.has(key) } : {}) })) });
+    if (!useCustomConfirmModal()) {
+      if (!root.confirm(prompt)) return Promise.resolve(false);
+      return doApply();
+    }
+    return doApply();
   }
   function clearMemory(keys) {
     if (locked() || active(state) || !state?.current_revision || transportError) return Promise.resolve(false);
-    if (!root.confirm(keys ? '撤销此项记忆？当前预览及选择草稿将失效。' : '撤销全部记忆？当前预览及选择草稿将失效。')) return Promise.resolve(false);
-    return run('choices/clear', { base_revision: state.current_revision, ...(keys ? { keys } : { all: true }) });
+    const prompt = keys ? '撤销此项记忆？当前预览及选择草稿将失效。' : '撤销全部记忆？当前预览及选择草稿将失效。';
+    const doClear = () => run('choices/clear', { base_revision: state.current_revision, ...(keys ? { keys } : { all: true }) });
+    if (!useCustomConfirmModal()) {
+      if (!root.confirm(prompt)) return Promise.resolve(false);
+      return doClear();
+    }
+    return askConfirmModal(prompt).then(ok => ok ? doClear() : false);
   }
   function bulkSelect(mode) {
     if (!editable()) return;
@@ -192,10 +267,13 @@
     }
   }
   function build() {
+    const isBrowserUI = typeof window !== 'undefined' && root === window;
     const page = make('section', null, 'catalog-updater'); page.setAttribute('aria-label', '从官方图鉴更新');
     const heading = make('h3', null, 'cu-heading'), hint = make('small', '该功能尚未完善', 'cu-feature-hint');
     hint.id = 'cu-feature-hint'; heading.setAttribute('aria-label', '从官方图鉴更新'); heading.setAttribute('aria-describedby', hint.id);
-    heading.append(make('span', '从官方图鉴更新'), hint); page.append(heading);
+    heading.append(make('span', '从官方图鉴更新'), hint);
+    if (isBrowserUI) heading.hidden = true;
+    page.append(heading);
     const operation = make('section', null, 'cu-operation'); operation.setAttribute('aria-label', '检查、选择与应用');
     const actions = make('div', null, 'cu-actions');
     const checkBtn = button('检查官方更新', check, 'check');
@@ -207,6 +285,10 @@
     const invertBtn = button('反选', () => bulkSelect('invert'), 'invert-selection');
     const clearBtn = button('取消选择', () => bulkSelect('clear'), 'clear-selection');
     const rememberBtn = button('记忆已选项', rememberSelected, 'remember-selected');
+    if (isBrowserUI) {
+      rememberBtn.hidden = true;
+      operation.hidden = true;
+    }
     bulkActions.append(allBtn, invertBtn, clearBtn, rememberBtn); operation.append(bulkActions);
     const reviewLabel = make('label', null, 'cu-review'), reviewInput = make('input'); reviewInput.type = 'checkbox';
     reviewInput.addEventListener('change', () => { acknowledged = reviewInput.checked; renderControls(); });
@@ -215,13 +297,15 @@
     const reloadHint = make('p', '', 'cu-muted');
     operation.append(reviewLabel, reason, reloadHint); page.append(operation);
     const status = make('div', '', 'cu-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    if (isBrowserUI) status.hidden = true;
     const progress = make('progress'); progress.setAttribute('aria-label', '官方图鉴更新进度');
     const problem = make('p', '', 'cu-error'); problem.setAttribute('role', 'alert');
     const notice = make('p', '', 'cu-notice');
     const changesPanel = make('section', null, 'cu-panel'), issuePanel = make('section', null, 'cu-panel'), memoryPanel = make('section', null, 'cu-panel');
+    if (isBrowserUI) memoryPanel.hidden = true;
     page.append(status, progress, problem, notice, changesPanel, issuePanel, memoryPanel);
     host.replaceChildren(page);
-    view = { page, operation, checkBtn, applyBtn, allBtn, invertBtn, clearBtn, rememberBtn, reviewLabel, reviewInput, reason, reloadBtn, reloadHint, status, progress, problem, notice, changesPanel, issuePanel, memoryPanel };
+    view = { page, operation, bulkActions, checkBtn, applyBtn, allBtn, invertBtn, clearBtn, rememberBtn, reviewLabel, reviewInput, reason, reloadBtn, reloadHint, status, progress, problem, notice, changesPanel, issuePanel, memoryPanel, isBrowserUI };
   }
   function renderControls() {
     if (!view) return;
@@ -237,6 +321,18 @@
     v.reloadBtn.disabled = locked() || active(state); v.reloadBtn.className = state?.state === 'applied' ? 'btn btn-primary' : 'btn btn-secondary';
     v.reloadHint.textContent = state?.state === 'applied' ? '应用完成，主动重新载入后显示新资料。' : '';
     v.reloadHint.hidden = !v.reloadHint.textContent;
+    if (v.isBrowserUI && typeof root.document !== 'undefined') {
+      const extApply = root.document.getElementById('ud-local-apply-btn');
+      const extReload = root.document.getElementById('ud-local-reload-btn');
+      if (extApply) {
+        extApply.disabled = v.applyBtn.disabled;
+        extApply.title = v.applyBtn.title || '';
+      }
+      if (extReload) {
+        extReload.disabled = v.reloadBtn.disabled;
+        extReload.className = v.reloadBtn.className;
+      }
+    }
   }
   function render() {
     if (!host || !view) return;
@@ -249,6 +345,10 @@
     v.notice.textContent = mode === 'preview' ? (state.source_baseline_active ? '' : '选择本地：以后保留本地；选择源：以后跟随有效来源。仅点击应用才提交，未选项目保持本地且不记忆。') : mode === 'applied' ? '选择与资料已保存；当前页面仍使用原已载入资料，不会自动刷新。' : mode === 'checking' ? '检查不会写入。离页不取消后台任务。' : mode === 'cancelled' ? '任务已取消，未提交的选择不会保存。' : '';
     v.notice.hidden = !v.notice.textContent;
     renderControls(); renderChanges(); renderIssues(); renderMemory();
+    if (v.isBrowserUI) {
+      const hasVisibleChild = !v.progress.hidden || !v.problem.hidden || !v.notice.hidden || !v.changesPanel.hidden || !v.issuePanel.hidden;
+      host.hidden = !hasVisibleChild;
+    }
   }
   function pager(parent, total, page, setPage) {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE)), row = make('div', null, 'cu-pagination');
@@ -351,16 +451,98 @@
     }
     return null;
   }
+  function learningDiffSummary(item, side, names) {
+    if (item.field !== 'learning') return '';
+    // Case 1: baselineLearningDisplay formatted string ("1. 泡沫（ID 101） · 来源：默认")
+    if (typeof item.local_value === 'string' && typeof item.source_value === 'string') {
+      const parseLines = str => {
+        const map = new Map();
+        for (const line of str.split('\n')) {
+          const m = line.match(/^\d+\.\s+(.+?)\s+·\s+来源：(.+)$/);
+          if (m) map.set(m[1].trim(), m[2].trim());
+        }
+        return map;
+      };
+      const lMap = parseLines(item.local_value), sMap = parseLines(item.source_value);
+      if (!lMap.size || !sMap.size) return '';
+      const lines = [];
+      if (side === 'local') {
+        const onlyLocal = [], changed = [];
+        for (const [nm, src] of lMap) {
+          if (!sMap.has(nm)) onlyLocal.push(`${nm}（${src}）`);
+          else if (sMap.get(nm) !== src) changed.push(`${nm}（${src}）`);
+        }
+        if (onlyLocal.length) lines.push('本地独有（源已移除）：' + onlyLocal.join('、'));
+        if (changed.length) lines.push('来源不同（本地）：' + changed.join('、'));
+        if (!lines.length) lines.push('无独有技能（见右侧源新增）');
+      } else {
+        const onlySource = [], changed = [];
+        for (const [nm, src] of sMap) {
+          if (!lMap.has(nm)) onlySource.push(`${nm}（${src}）`);
+          else if (lMap.get(nm) !== src) changed.push(`${nm}（${src}）`);
+        }
+        if (onlySource.length) lines.push('源新增技能：' + onlySource.join('、'));
+        if (changed.length) lines.push('来源变更（源）：' + changed.join('、'));
+      }
+      return lines.join('\n');
+    }
+    // Case 2: structured { mode, skills } object
+    if (!record(item.local_value) || !record(item.source_value)) return '';
+    const lSkills = Array.isArray(item.local_value.skills) ? item.local_value.skills : [];
+    const sSkills = Array.isArray(item.source_value.skills) ? item.source_value.skills : [];
+    if (!lSkills.length || !sSkills.length) return '';
+    const skillLabel = (id, src) => {
+      const nm = names[side].skill?.get(id) || names.local.skill?.get(id) || names.source.skill?.get(id) || ('技能 ID ' + text(id));
+      return nm + (src ? '（' + src + '）' : '');
+    };
+    const lMap = new Map(), sMap = new Map();
+    for (const sk of lSkills) if (record(sk) && Number.isSafeInteger(sk.skill_id)) lMap.set(sk.skill_id, text(sk.source));
+    for (const sk of sSkills) if (record(sk) && Number.isSafeInteger(sk.skill_id)) sMap.set(sk.skill_id, text(sk.source));
+    const lines = [];
+    if (side === 'local') {
+      const onlyLocal = [], changed = [];
+      for (const [id, src] of lMap) {
+        if (!sMap.has(id)) onlyLocal.push(skillLabel(id, src));
+        else if (sMap.get(id) !== src) changed.push(skillLabel(id, src));
+      }
+      if (onlyLocal.length) lines.push('本地独有（源已移除）：' + onlyLocal.join('、'));
+      if (changed.length) lines.push('来源不同（本地）：' + changed.join('、'));
+      if (!lines.length) lines.push('无独有技能（见右侧源新增）');
+    } else {
+      const onlySource = [], changed = [];
+      for (const [id, src] of sMap) {
+        if (!lMap.has(id)) onlySource.push(skillLabel(id, src));
+        else if (lMap.get(id) !== src) changed.push(skillLabel(id, src));
+      }
+      if (onlySource.length) lines.push('源新增技能：' + onlySource.join('、'));
+      if (changed.length) lines.push('来源变更（源）：' + changed.join('、'));
+    }
+    return lines.join('\n');
+  }
   function renderChanges() {
     if (!view) return;
     closeDetails(false);
     const panel = view.changesPanel; panel.replaceChildren(); panel.hidden = state?.state !== 'preview'; if (panel.hidden) return;
-    panel.append(make('h4', '差异候选'));
-    if (!candidates().length) { panel.append(make('p', state?.automatic_source_changes ? '没有新的待选项；已记忆来源变化仍需点击应用。' : '没有新的待选项。')); return; }
+    const h4 = make('h4', '差异候选');
+    if (!view.isBrowserUI) {
+      panel.append(h4);
+    }
+    if (!candidates().length) {
+      if (view.isBrowserUI) panel.append(h4);
+      panel.append(make('p', state?.automatic_source_changes ? '没有新的待选项；已记忆来源变化仍需点击应用。' : '没有新的待选项。'));
+      return;
+    }
     const select = make('select'); select.setAttribute('aria-label', '差异分类');
     for (const entity of ['', ...new Set(candidates().map(item => item.entity))]) { const option = make('option', entity ? label(ENTITY_LABEL, entity) : '全部分类'); option.value = entity; select.append(option); }
     if (changeFilter && !candidates().some(item => item.entity === changeFilter)) changeFilter = '';
-    select.value = changeFilter; select.addEventListener('change', () => { changeFilter = select.value; changePage = 0; renderChanges(); }); panel.append(select);
+    select.value = changeFilter; select.addEventListener('change', () => { changeFilter = select.value; changePage = 0; renderChanges(); });
+    if (view.isBrowserUI) {
+      const toolbar = make('div', null, 'cu-changes-toolbar');
+      toolbar.append(h4, select, view.allBtn, view.invertBtn, view.clearBtn, view.applyBtn);
+      panel.append(toolbar);
+    } else {
+      panel.append(select);
+    }
     const filtered = candidates().filter(item => !changeFilter || item.entity === changeFilter);
     changePage = Math.min(changePage, Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1));
     const table = make('table', null, 'cu-choice-table'), head = make('thead'), header = make('tr');
@@ -369,7 +551,7 @@
     for (const item of filtered.slice(changePage * PAGE_SIZE, (changePage + 1) * PAGE_SIZE)) {
       const row = make('tr', null, 'cu-change'), name = make('th', title(item)); name.setAttribute('scope', 'row'); row.append(name);
       let rememberInput = null;
-      if (state.source_baseline_active) {
+      if (state.source_baseline_active && !view.isBrowserUI) {
         const rememberLabel = make('label', null, 'cu-remember'); rememberInput = make('input'); rememberInput.type = 'checkbox'; rememberInput.dataset.rememberKey = item.key;
         rememberInput.setAttribute('aria-label', title(item) + ' · 记忆此项'); rememberInput.checked = permanentDraft.has(item.key); rememberInput.disabled = !editable() || !draft.has(item.key);
         rememberInput.addEventListener('change', () => { if (!editable() || !draft.has(item.key)) return; if (rememberInput.checked) permanentDraft.add(item.key); else permanentDraft.delete(item.key); });
@@ -400,7 +582,13 @@
         const expanded = longValue(content), wrapper = make(expanded ? 'div' : 'label', null, 'cu-choice');
         // A details button is deliberately outside a label: opening it cannot
         // implicitly choose (or undo) either radio.
-        wrapper.append(radio, expanded ? detailButton(item, side, '完整内容', content, formatted !== null ? text(item[side + '_value']) : null) : make('pre', content)); cell.append(wrapper);
+        wrapper.append(radio, expanded ? detailButton(item, side, '完整内容', content, formatted !== null ? text(item[side + '_value']) : null) : make('pre', content));
+        const diffNote = expanded ? learningDiffSummary(item, side, names) : '';
+        if (diffNote) {
+          const noteEl = make('pre', diffNote, 'cu-learning-diff');
+          wrapper.append(noteEl);
+        }
+        cell.append(wrapper);
         if (side === 'source' && item.kind === 'source_review' && item.source_revision != null) appendEvidence(cell, item, side, '本次来源证据', item.source_revision);
         if (formatted !== null && !expanded) appendEvidence(cell, item, side, '原始候选值', item[side + '_value']);
         row.append(cell);
@@ -467,10 +655,12 @@
       if (typeof root.UserConfig?.flush !== 'function' || typeof root.BattleRecordsClient?.flush !== 'function') throw Error('保存组件不可用，已阻止重新载入。');
       const results = await bounded(Promise.all([root.UserConfig.flush(), root.BattleRecordsClient.flush()]), FLUSH_MS, '保存等待超时，未重新载入。');
       if (results.some(result => result !== true)) throw Error('个人配置或对战记录未保存成功，未重新载入。');
-      if (!root.confirm('个人配置和对战记录已保存。重新载入资料会丢弃尚未提交的手工表单草稿及当前页面临时状态，是否继续？')) return false;
+      const prompt = '个人配置和对战记录已保存。重新载入资料会丢弃尚未提交的手工表单草稿及当前页面临时状态，是否继续？';
+      const confirmed = useCustomConfirmModal() ? await askConfirmModal(prompt) : root.confirm(prompt);
+      if (!confirmed) return false;
       root.location.reload(); return true;
     })().catch(error => { transportError = error.message; return false; }).finally(() => { reloading = false; reloadPromise = null; render(); schedule(); });
     return reloadPromise;
   }
-  return Object.freeze({ mount, unmount, flush, reload });
+  return Object.freeze({ mount, unmount, flush, reload, checkLocal, apply });
 });

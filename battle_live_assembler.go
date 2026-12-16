@@ -75,6 +75,68 @@ func (a *BattleStreamAssembler) Pending() int {
 	return n
 }
 
+// CurrentSnapshot returns an isolated, non-mutating snapshot of the currently
+// active (or most recently opened) battle in this stream, even before settlement.
+func (a *BattleStreamAssembler) CurrentSnapshot() (*BattleRecord, bool) {
+	if a == nil {
+		return nil, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := a.active
+	if id == "" {
+		for k, st := range a.states {
+			if st != nil && st.Open && !st.Finished {
+				id = k
+				break
+			}
+		}
+	}
+	if id == "" {
+		for k, st := range a.states {
+			if st != nil && st.Open {
+				id = k
+			}
+		}
+	}
+	if id == "" || a.states[id] == nil {
+		return nil, false
+	}
+	cloned, err := battleLiveCloneState(a.states[id])
+	if err != nil {
+		return nil, false
+	}
+	rec, err := cloned.finalize()
+	if err != nil {
+		r, e := battleClone(cloned.Record)
+		if e != nil {
+			return nil, false
+		}
+		r.Events = []BattleEvent{}
+		for _, ev := range cloned.Events {
+			if ev.Side == "unknown" && ev.Actor != "" {
+				ev.Side = cloned.actor(ev.Actor)
+			}
+			if ev.TargetSide == "unknown" && ev.Target != "" {
+				ev.TargetSide = cloned.actor(ev.Target)
+			}
+			r.Events = append(r.Events, ev)
+		}
+		sort.Slice(r.Events, func(i, j int) bool {
+			if r.Events[i].Round != r.Events[j].Round {
+				return r.Events[i].Round < r.Events[j].Round
+			}
+			if r.Events[i].Seq != r.Events[j].Seq {
+				return r.Events[i].Seq < r.Events[j].Seq
+			}
+			return r.Events[i].ID < r.Events[j].ID
+		})
+		_ = cloned.enrichFinal(&r)
+		return &r, true
+	}
+	return &rec, true
+}
+
 // Push accepts RKPP envelopes with opcode/opencode/opcode_hex and named JSON
 // content (object or JSON string). Recognized pending and replay frames return
 // accepted=true, even when no finalized record is emitted. Only matching explicit

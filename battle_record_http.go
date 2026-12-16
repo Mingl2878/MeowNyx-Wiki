@@ -29,7 +29,7 @@ func RegisterBattleRecordRoutes(mux *http.ServeMux, dbPath string, optionalReade
 }
 
 func (s *BattleService) Register(mux *http.ServeMux) {
-	for _, path := range []string{"list", "record", "import", "stats", "rules", "status", "revision", "scan", "source/export", "source/status", "relay/start", "relay/stop"} {
+	for _, path := range []string{"list", "record", "import", "stats", "rules", "status", "live-snapshot", "revision", "scan", "source/export", "source/status", "relay/start", "relay/stop"} {
 		mux.HandleFunc("/api/battles/"+path, s.serveBattleHTTP)
 	}
 }
@@ -233,7 +233,7 @@ func (s *BattleService) serveBattleHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if path != "status" && path != "relay/stop" {
+	if path != "status" && path != "live-snapshot" && path != "relay/stop" {
 		select {
 		case s.requests <- struct{}{}:
 			defer func() { <-s.requests }()
@@ -384,6 +384,11 @@ func (s *BattleService) serveBattleHTTP(w http.ResponseWriter, r *http.Request) 
 		battleJSON(w, 200, map[string]string{"revision": revision})
 	case "status":
 		battleJSON(w, 200, s.RelayStatus())
+	case "live-snapshot":
+		battleJSON(w, 200, map[string]any{
+			"relay":        s.RelayStatus(),
+			"activeBattle": s.LiveSnapshot(),
+		})
 	case "relay/start":
 		var input struct {
 			URL string `json:"url"`

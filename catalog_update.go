@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"xhmwiki/internal/catalog"
 	"xhmwiki/internal/catalogstore"
 	"xhmwiki/internal/officialdex"
+	"xhmwiki/internal/rocobin"
 	"xhmwiki/internal/sourcebaseline"
 )
 
@@ -184,6 +186,57 @@ func (m *catalogUpdateManager) Start() error {
 	go m.check(ctx, m.done, files, snap.Data)
 	return nil
 }
+
+func (m *catalogUpdateManager) StartLocal(localPath, aesKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy() {
+		return errors.New("已有图鉴更新任务正在运行")
+	}
+	snap, files, err := m.rt.legacySnapshot()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	m.cancel = cancel
+	m.done = make(chan struct{})
+	m.proposal = nil
+	m.choicePlan = nil
+	m.status = catalogUpdateStatus{OK: true, State: "checking", TaskID: catalogTaskID(), Phase: "正在读取本地游戏数据", BaseRevision: snap.Revision, SourceURL: "local:" + strings.TrimSpace(localPath), Changes: []officialdex.Change{}, Issues: []officialdex.Issue{}, Summary: map[string]any{}}
+	go m.checkLocal(ctx, m.done, files, snap.Data, localPath, aesKey)
+	return nil
+}
+
+func (m *catalogUpdateManager) checkLocal(ctx context.Context, done chan struct{}, files catalog.LegacyFiles, before []byte, localPath, aesKey string) {
+	defer close(done)
+	current, err := catalog.Parse(before)
+	if err != nil {
+		m.fail(ctx, err)
+		return
+	}
+	cacheDir := filepath.Join(getUserDataDir(), "catalog-unpack")
+	source, label, err := rocobin.LoadSourceBytes(ctx, m.rt.baselineRoot, cacheDir, localPath, aesKey, current, func(phase string) {
+		m.mu.Lock()
+		if m.status.State == "checking" {
+			m.status.Phase = phase
+		}
+		m.mu.Unlock()
+	})
+	if err == nil {
+		err = checkJSON(source)
+	}
+	if err != nil {
+		m.fail(ctx, err)
+		return
+	}
+	m.mu.Lock()
+	if label != "" {
+		m.status.SourceURL = label
+	}
+	m.mu.Unlock()
+	m.finishCheckWithSource(ctx, files, before, current, source, true)
+}
+
 func (m *catalogUpdateManager) check(ctx context.Context, done chan struct{}, files catalog.LegacyFiles, before []byte) {
 	defer close(done)
 	source, err := m.fetchSource(ctx)
@@ -194,21 +247,26 @@ func (m *catalogUpdateManager) check(ctx context.Context, done chan struct{}, fi
 		m.fail(ctx, err)
 		return
 	}
-	if err = validateOfficialCoverage(files.Monsters, source); err != nil {
+	current, err := catalog.Parse(before)
+	if err != nil {
+		m.fail(ctx, err)
+		return
+	}
+	m.finishCheckWithSource(ctx, files, before, current, source, false)
+}
+
+func (m *catalogUpdateManager) finishCheckWithSource(ctx context.Context, files catalog.LegacyFiles, before []byte, current *catalog.Catalog, source []byte, directDiffOnly bool) {
+	if err := validateOfficialCoverage(files.Monsters, source); err != nil {
 		m.fail(ctx, err)
 		return
 	}
 	m.mu.Lock()
 	m.status.Phase = "正在核对身份、技能和本地保留项"
 	m.mu.Unlock()
-	current, err := catalog.Parse(before)
-	var proposal *officialdex.Proposal
-	if err == nil {
-		proposal, err = officialdex.BuildCatalogProposal(current, source)
-	}
+	proposal, err := officialdex.BuildCatalogProposal(current, source)
 	var plan *catalogChoicePlan
 	if err == nil {
-		plan, err = buildCatalogChoicePlan(before, proposal)
+		plan, err = buildCatalogChoicePlanWithOptions(before, proposal, directDiffOnly)
 	}
 	if err != nil {
 		m.fail(ctx, err)
@@ -238,7 +296,18 @@ func (m *catalogUpdateManager) check(ctx context.Context, done chan struct{}, fi
 	m.status.Changes = plan.visibleChanges(proposal.Changes)
 	m.status.SourceBaselineActive = plan.baseline != nil
 	summary["changes"] = len(m.status.Changes)
-	m.status.Issues = plan.visibleIssues(proposal.Issues)
+	if directDiffOnly {
+		// In local client table mode, only surface blocking issues (if any), not officialdex stage/form warnings
+		filteredIssues := []officialdex.Issue{}
+		for _, iss := range proposal.Issues {
+			if iss.Severity == "blocking" {
+				filteredIssues = append(filteredIssues, iss)
+			}
+		}
+		m.status.Issues = filteredIssues
+	} else {
+		m.status.Issues = plan.visibleIssues(proposal.Issues)
+	}
 	summary["issues"] = len(m.status.Issues) // acknowledged baseline differences are not outstanding issues
 	m.status.Summary = summary
 	m.status.CanApply = !proposal.HasBlockingIssues()
@@ -550,6 +619,20 @@ func (rt *catalogRuntime) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, out)
 		return
 	}
+	if operation == "local-info" && r.Method == http.MethodGet {
+		promptPath := filepath.Join(getUserDataDir(), "season-prompt.txt")
+		rawPhase, _ := os.ReadFile(promptPath)
+		out, _ := json.Marshal(map[string]any{
+			"ok":                    true,
+			"detected_game_path":    rocobin.DetectGamePaksPath(),
+			"unpack_tool_ready":     rocobin.FindNrcUnpackExe(rt.baselineRoot) != "",
+			"default_aes_key":       rocobin.DefaultAESKey,
+			"attribution":           rocobin.Attribution,
+			"prompted_season_phase": strings.TrimSpace(string(rawPhase)),
+		})
+		writeJSON(w, 200, out)
+		return
+	}
 	if r.Method != http.MethodPost {
 		configError(w, 405, errors.New("只支持相应的GET或POST操作"))
 		return
@@ -564,6 +647,36 @@ func (rt *catalogRuntime) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if e = checkJSON(b); e != nil {
 		configError(w, 400, e)
+		return
+	}
+	if operation == "local-info" {
+		var phaseReq struct {
+			PromptedSeasonPhase string `json:"prompted_season_phase"`
+		}
+		if err := json.Unmarshal(b, &phaseReq); err == nil && strings.TrimSpace(phaseReq.PromptedSeasonPhase) != "" {
+			_ = os.MkdirAll(getUserDataDir(), 0755)
+			_ = os.WriteFile(filepath.Join(getUserDataDir(), "season-prompt.txt"), []byte(strings.TrimSpace(phaseReq.PromptedSeasonPhase)), 0600)
+		}
+		writeJSON(w, 200, []byte(`{"ok":true}`))
+		return
+	}
+	if operation == "check-local" {
+		var localReq struct {
+			LocalPath string `json:"local_path"`
+			AESKey    string `json:"aes_key"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if e = dec.Decode(&localReq); e != nil {
+			configError(w, 400, e)
+			return
+		}
+		if err = rt.update.StartLocal(localReq.LocalPath, localReq.AESKey); err != nil {
+			configError(w, 400, err)
+			return
+		}
+		out, _ := json.Marshal(rt.update.Status())
+		writeJSON(w, 200, out)
 		return
 	}
 	var req struct {

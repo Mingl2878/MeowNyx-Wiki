@@ -11,6 +11,7 @@
     'team': TeamPage,
     'damage': DamagePage,
     'battle-records': BattleRecordsPage,
+    'battle-assistant': typeof BattleAssistantPage !== 'undefined' ? BattleAssistantPage : undefined,
     'chart': ChartPage,
     'game-description': GameDescriptionPage,
     'updatedata': UpdateDataPage,
@@ -102,6 +103,9 @@
     // 初始路由
     navigate(getRoute());
 
+    // 新赛季首次打开软件时，弹窗提醒玩家可通过「数据更新」自行更新精灵数据
+    checkNewSeasonUpdatePrompt();
+
     // 监听路由变化
     window.addEventListener('hashchange', onHashChange);
 
@@ -120,6 +124,90 @@
         location.hash = '/settings';
       });
     }
+  }
+
+  /** 检测是否进入新赛季或季中调整，并在首次打开时弹出「小黑猫提醒您」更新提示 */
+  async function checkNewSeasonUpdatePrompt() {
+    try {
+      const timeApi = window.BattleTimeFilters;
+      if (!timeApi || typeof timeApi.currentSeason !== 'function') return;
+      const curSeason = timeApi.currentSeason(new Date());
+      if (!Number.isInteger(curSeason) || curSeason <= 0) return;
+
+      const allSeasons = typeof timeApi.seasons === 'function' ? timeApi.seasons(new Date()) : [];
+      const curObj = allSeasons.find(s => s.number === curSeason);
+      const totalWeeks = Array.isArray(curObj?.weeks) && curObj.weeks.length ? curObj.weeks.length : 8;
+      const curWeek = curObj?.weeks?.find(w => w.current)?.number || 1;
+      const midWeek = Math.floor(totalWeeks / 2) + 1;
+      const isMidSeason = curWeek >= midWeek;
+      const phaseKey = `S${curSeason}-${isMidSeason ? 'mid' : 'start'}`;
+
+      const storageKey = 'xwiki-prompted-season-phase';
+      let savedPhase = localStorage.getItem(storageKey) || '';
+      try {
+        const res = await fetch('/api/catalog/update/local-info', { credentials: 'same-origin', cache: 'no-store' });
+        if (res.ok) {
+          const info = await res.json();
+          if (info && typeof info.prompted_season_phase === 'string' && info.prompted_season_phase) {
+            savedPhase = info.prompted_season_phase;
+          }
+        }
+      } catch (_) {}
+
+      const persistPhase = (val) => {
+        try { localStorage.setItem(storageKey, val); } catch (_) {}
+        try {
+          void fetch('/api/catalog/update/local-info', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompted_season_phase: val }),
+          });
+        } catch (_) {}
+      };
+
+      // If no baseline phase was ever saved on disk yet, record the current phase as baseline
+      // so normal restarts do not pop up until time actually crosses into the next season/mid-season.
+      if (!savedPhase) {
+        persistPhase(phaseKey);
+        return;
+      }
+      if (savedPhase === phaseKey) return;
+      persistPhase(phaseKey);
+
+      const seasonTitle = curObj?.name && curObj.name !== ('S' + curSeason)
+        ? `S${curSeason}「${curObj.name}」`
+        : `S${curSeason}`;
+      const promptMsg = isMidSeason
+        ? `当前已进入 ${seasonTitle} 赛季季中调整阶段（第 ${curWeek} 周）！\n您可以通过「数据更新」页面，直接从本地游戏客户端解包并更新季中调整后的精灵与技能数据。`
+        : `当前已进入 ${seasonTitle} 新赛季（第 ${curWeek} 周）！\n您可以通过「数据更新」页面，直接从本地游戏客户端解包并更新最新赛季的精灵与技能数据。`;
+
+      const overlay = document.createElement('div');
+      overlay.className = 'cui-popup-overlay';
+      overlay.innerHTML = `
+        <div class="cui-popup-card">
+          <div style="padding:18px 28px 0;font-size:16px;font-weight:700;color:var(--text-primary);text-align:center;">小黑猫提醒您</div>
+          <div class="cui-popup-body">${promptMsg}</div>
+          <div class="cui-popup-actions">
+            <button type="button" class="cui-popup-btn cui-popup-btn-secondary" id="cui-season-later">稍后再说</button>
+            <button type="button" class="cui-popup-btn cui-popup-btn-primary" id="cui-season-goto">前往数据更新</button>
+          </div>
+        </div>`;
+      document.body.appendChild(overlay);
+      let closed = false;
+      const close = () => {
+        if (closed) return false;
+        closed = true;
+        overlay.remove();
+        return true;
+      };
+      overlay.querySelector('#cui-season-later')?.addEventListener('click', close);
+      overlay.querySelector('#cui-season-goto')?.addEventListener('click', () => {
+        if (close()) location.hash = '/updatedata';
+      });
+      overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+      overlay.addEventListener('contextmenu', e => { e.preventDefault(); close(); });
+    } catch (_) {}
   }
 
   // 关闭模态框（点击遮罩）
